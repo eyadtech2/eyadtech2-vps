@@ -4521,7 +4521,7 @@ ovpn_menu() {
 #  The script works without it; menu → 10 (Tools) installs / updates it.
 # ============================================================================
 EYAD_HOME="${EYAD_HOME:-/opt/eyadtech}"
-EYAD_REPO_TARBALL="${EYAD_REPO_TARBALL="${EYAD_REPO_TARBALL:-https://github.com/eyadtech2/eyadtech2-vps/archive/refs/heads/main.tar.gz}"
+EYAD_REPO_TARBALL="${EYAD_REPO_TARBALL:-https://github.com/eyadtech2/eyadtech2-vps/archive/refs/heads/main.tar.gz}"
 
 # download -> unpack -> syntax-check EVERY file -> swap. Any failure leaves the installed modules untouched.
 eyad_sync_modules() {
