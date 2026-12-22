@@ -7,7 +7,7 @@
 # ============================================================================
 
 SCRIPT_URL="https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh"
-SCRIPT_VERSION="v3.1"
+SCRIPT_VERSION="v3.2"
 SCRIPT_BUILD="${SCRIPT_VERSION}-r1"   # bump to force the auto-update on existing servers
 OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me/اسمك إلا بغيتي)
 
@@ -326,7 +326,9 @@ write_nginx_conf() {
         echo "    listen 80;"
         echo "    listen [::]:80;"
         for x in $NGINX_EXTRA_PORTS; do echo "    listen $x;"; echo "    listen [::]:$x;"; done
-        echo "    listen 127.0.0.1:8081;"          # plain HTTP for HAProxy (TLS terminated there)
+        echo "    listen 127.0.0.1:8081 proxy_protocol;"   # plain HTTP for HAProxy (TLS terminated there)
+        echo "    set_real_ip_from 127.0.0.1;"
+        echo "    real_ip_header proxy_protocol;"
         if [[ -f "$APP_DIR/.tls_fallback" ]] && has_tls; then   # HAProxy failed: Nginx terminates TLS on 443
             echo "    listen 443 ssl;"; echo "    listen [::]:443 ssl;"
             echo "    ssl_certificate /etc/letsencrypt/live/$(get_domain)/fullchain.pem;"
@@ -338,12 +340,12 @@ write_nginx_conf() {
         # "/" : WebSocket upgrade -> SSH bridge (HTTP Injector / HTTP Custom payloads), else banner
         printf '    location / {\n        default_type text/plain;\n        if ($http_upgrade !~* "websocket") { return 200 "EYAD TECH\\n"; }\n        proxy_pass http://127.0.0.1:%s;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $host;\n        proxy_read_timeout 86400s;\n        proxy_send_timeout 86400s;\n        proxy_buffering off;\n    }\n' "$PORT_SSHWS"
         for p in "/vless:$PORT_VLESS" "/vmess:$PORT_VMESS" "/trojan:$PORT_TROJAN" "= /ssh-ws:$PORT_SSHWS" "= /ss:$PORT_SS"; do
-            printf '    location %s {\n        proxy_pass http://127.0.0.1:%s;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_read_timeout 86400s;\n        proxy_send_timeout 86400s;\n        proxy_buffering off;\n    }\n' "${p%%:*}" "${p##*:}"
+            printf '    location %s {\n        proxy_pass http://127.0.0.1:%s;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Eyad-Edge 1;\n        proxy_read_timeout 86400s;\n        proxy_send_timeout 86400s;\n        proxy_buffering off;\n    }\n' "${p%%:*}" "${p##*:}"
         done
         echo "}"
     } > "$NGINX_CONF"
     patch_nginx_main
-    nginx -t && systemctl enable nginx && systemctl restart nginx
+    nginx -t && systemctl enable nginx && systemctl restart nginx && eg_haproxy_sync
 }
 
 setup_ssh_ws() {
@@ -487,7 +489,7 @@ install_shortcut() {
     if ! bash -n "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
     chmod +x "$tmp"; mv -f "$tmp" /usr/local/bin/menu
     install_autostart
-    echo '0 0 * * * root /usr/local/bin/menu --cleanup >/dev/null 2>&1' > /etc/cron.d/eyadtech
+    printf 'PATH=%s\n0 0 * * * root /usr/local/bin/menu --cleanup >/dev/null 2>&1\n0 3 * * * root /usr/local/bin/menu --daily-vip-maintenance >/dev/null 2>&1\n' "$PATH" > /etc/cron.d/eyadtech
 }
 
 # shared: write Nginx (80) for <domain>, request cert (adds 443), save domain
@@ -672,7 +674,8 @@ print_links() {
 # ============================================================================
 #  XRAY USER MANAGEMENT (generic for vless / vmess / trojan / ss)
 # ============================================================================
-xray_edit() {   # xray_edit <jq args...> <filter>
+xray_edit() { ( flock -w 60 8 && _xray_edit "$@" ) 8>"$EG_LOCK"; }
+_xray_edit() {   # xray_edit <jq args...> <filter>
     local tmp
     tmp="$(mktemp "$XRAY_CONF.XXXXXX")" || return 1
     if jq "$@" "$XRAY_CONF" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
@@ -702,12 +705,6 @@ xray_get_secret() {   # tag email
     jq -r --arg t "$1" --arg e "$2" '.inbounds[] | select(.tag==$t) | .settings.clients[] | select(.email==$e) | (.id // .password)' "$XRAY_CONF" 2>/dev/null
 }
 
-xray_remove_core() {  # proto name   (no restart)
-    local proto="$1" name="$2" tag="${1}-ws"
-    xray_edit --arg t "$tag" --arg e "${name}@${proto}" \
-        '(.inbounds[] | select(.tag==$t) | .settings.clients) |= map(select(.email != $e))' || return 1
-    sed -i "/^${proto}|${name}|/d" "$DB_FILE" "$SUSP_DB" 2>/dev/null
-}
 
 xray_create() {   # proto label
     local proto="$1" label="$2" tag="${1}-ws" name days exp id email client
@@ -716,9 +713,13 @@ xray_create() {   # proto label
     valid_name "$name" || { err "Invalid name (3-32 chars: letters, numbers, _ -)"; pause; return; }
     email="${name}@${proto}"
     xray_user_exists "$tag" "$email" && { err "User already exists."; pause; return; }
+    grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' exists but is expired / suspended: renew or delete it."; pause; return; }
     ui_in "Days valid [30]" days; days="${days:-30}"
     [[ "$days" =~ ^[0-9]+$ ]] || { err "Days must be a number."; pause; return; }
     exp="$(date -d "+${days} days" +%F)"
+    info "0 = unlimited devices"
+    ask_num "Max simultaneous devices" 1 0 100 || { pause; return; }
+    local lim="$NUM"
 
     case "$proto" in
         vless)  id="$(cat /proc/sys/kernel/random/uuid)"
@@ -735,31 +736,28 @@ xray_create() {   # proto label
         '(.inbounds[] | select(.tag==$t) | .settings.clients) += [$c]' \
         || { err "Failed to edit Xray config."; pause; return; }
     restart_xray || { pause; return; }
-    mkdir -p "$APP_DIR"; echo "${proto}|${name}|${exp}" >> "$DB_FILE"
+    mkdir -p "$APP_DIR"; echo "${proto}|${name}|${exp}|active" >> "$DB_FILE"
+    eg register "$proto" "$name" "$lim" || warn "Device limit not saved."
 
     echo
     ok "$label user created"
     echo -e "  ${Y}Username :${N} $name"
     echo -e "  ${Y}Secret   :${N} $id"
     echo -e "  ${Y}Expires  :${N} $exp"
+    echo -e "  ${Y}Devices  :${N} $([[ $lim -gt 0 ]] && echo "$lim" || echo unlimited)"
     print_links "$proto" "$id" "$name"
     pause
 }
 
 xray_delete() {   # proto label
-    local proto="$1" label="$2" tag="${1}-ws" name
+    local proto="$1" label="$2" name
     ui_page "Delete $label user"
-    xray_list_inline "$proto"
+    xray_status_list "$proto" "$label" all
     ui_in "Username to delete" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
-    if ! xray_user_exists "$tag" "${name}@${proto}"; then
-        if grep -q "^${proto}|${name}|" "$SUSP_DB" 2>/dev/null; then
-            confirm "'$name' is suspended. Delete it?" || { pause; return; }
-            sed -i "/^${proto}|${name}|/d" "$SUSP_DB" "$DB_FILE"; ok "User '$name' deleted."; pause; return
-        fi
-        err "User not found."; pause; return
-    fi
-    xray_remove_core "$proto" "$name" && restart_xray && ok "User '$name' deleted." || err "Delete failed."
+    grep -q "^${proto}|${name}|" "$DB_FILE" || xray_user_exists "${proto}-ws" "${name}@${proto}" || { err "User not found."; pause; return; }
+    confirm "Delete '$name' permanently?" || { warn "Cancelled."; pause; return; }
+    if eg delete "$proto" "$name"; then ok "User '$name' deleted."; else err "Delete failed."; fi
     pause
 }
 
@@ -795,18 +793,8 @@ xray_show() {
 }
 
 
-cleanup_expired() {
-    [[ -f "$DB_FILE" && -f "$XRAY_CONF" ]] || return 0
-    local today p n e changed=0
-    today="$(date +%F)"
-    while IFS='|' read -r p n e; do
-        [[ -z "$p" ]] && continue
-        if [[ "$e" < "$today" ]]; then
-            xray_remove_core "$p" "$n" && changed=1
-        fi
-    done < <(cat "$DB_FILE")
-    [[ $changed -eq 1 ]] && restart_xray
-    return 0
+cleanup_expired() {   # locks / parks expired accounts - it never deletes
+    eg expire >/dev/null
 }
 
 # ============================================================================
@@ -853,7 +841,7 @@ main_menu() {
     STEP_T=0
     while true; do
         draw_header
-        ui_opts "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" "6:Settings" "7:UDP Custom" "8:SlowDNS" "9:OpenVPN" "10:Tools" "11:PRO TOOLS (Telegram / Migrate / SSL / Watchdog)" "0:Exit"
+        ui_opts "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" "6:Settings" "7:UDP Custom" "8:SlowDNS" "9:OpenVPN" "10:Tools" "11:PRO TOOLS" "0:Exit"
         ui_select c
         case "$c" in
             1) ssh_menu ;;
@@ -881,6 +869,9 @@ main() {
         --auto-backup|--tg-backup) pro_auto_backup; exit $? ;;
         --watchdog)  pro_watchdog_run; exit 0 ;;
         --renew-ssl) pro_renew_ssl; exit $? ;;
+        --daily-vip-maintenance) pro_daily_maintenance; exit $? ;;
+        --post-boot) pro_post_boot; exit 0 ;;
+        --msg-remove) valid_name "$2" && msg_user_remove "$2"; exit 0 ;;
     esac
     if [[ "$1" == "--autostart" ]]; then
         case "$2" in
@@ -915,8 +906,6 @@ main() {
 EXPORT_DIR="/root/eyad-exports"
 BACKUP_DIR="/root/eyad-backups"
 MSG_DIR="$APP_DIR/messages"
-LIMIT_DB="$APP_DIR/ssh_limits.db"          # user|max_connections
-SUSP_DB="$APP_DIR/suspended.db"            # proto|name|client-json   (secrets: chmod 600)
 XRAY_API="127.0.0.1:10085"
 BANNER_CONF="/etc/ssh/sshd_config.d/99-eyadtech-banner.conf"
 
@@ -969,17 +958,12 @@ ssh_is_expired() {
     local d t; d="$(ssh_exp_days "$1")"
     [[ -z "$d" || "$d" == "-1" ]] && return 1
     t=$(( $(date +%s) / 86400 ))
-    (( d < t ))
+    (( d <= t ))       # same rule as the system: no login from the expiry date on
 }
 ssh_online() { local c; c="$(pgrep -fc "^sshd: ${1}(@.*)?\$" 2>/dev/null)"; echo "${c:-0}"; }
 
-ssh_limit_get() { awk -F'|' -v u="$1" '$1==u{print $2; exit}' "$LIMIT_DB" 2>/dev/null; }
-ssh_limit_set() {    # user n   (0 = no limit)
-    mkdir -p "$APP_DIR"; touch "$LIMIT_DB"
-    sed -i "/^${1}|/d" "$LIMIT_DB"
-    [[ "$2" -gt 0 ]] && echo "${1}|${2}" >> "$LIMIT_DB"
-    return 0
-}
+ssh_limit_get() { local v; v="$(eg limit-get ssh "$1" 2>/dev/null)"; [[ "$v" =~ ^[1-9][0-9]*$ ]] && echo "$v"; }
+ssh_limit_set() { eg limit-set ssh "$1" "$2"; }    # user n   (0 = no limit)
 
 ssh_table() {        # ssh_table <all|active|expired|online> [search]
     local mode="$1" q="${2,,}" u n=0 st on lim mark
@@ -987,7 +971,7 @@ ssh_table() {        # ssh_table <all|active|expired|online> [search]
     while read -r u; do
         [[ -z "$u" ]] && continue
         [[ -n "$q" && "${u,,}" != *"$q"* ]] && continue
-        if ssh_is_expired "$u"; then st="expired"; else st="active"; fi
+        if ssh_is_expired "$u"; then st="expired"; elif [[ "$(passwd -S "$u" 2>/dev/null | awk '{print $2}')" == L* ]]; then st="locked"; else st="active"; fi
         on="$(ssh_online "$u")"
         case "$mode" in
             active)  [[ "$st" == "active"  ]] || continue ;;
@@ -1012,7 +996,7 @@ ssh_bulk() {
     valid_name "${prefix}01" || { err "Invalid prefix."; pause; return; }
     ask_num "How many accounts" 5 1 100 || { pause; return; }; cnt="$NUM"
     ask_num "Days valid" 30 1 3650 || { pause; return; }; days="$NUM"
-    ask_num "Connection limit (0 = unlimited)" 0 0 100 || { pause; return; }; lim="$NUM"
+    ask_num "Max simultaneous devices (0 = unlimited)" 1 0 100 || { pause; return; }; lim="$NUM"
     confirm "Create $cnt accounts (${prefix}01 ...)?" || { warn "Cancelled."; pause; return; }
     for ((i=1; i<=cnt; i++)); do
         u="$(printf '%s%02d' "$prefix" "$i")"
@@ -1041,15 +1025,7 @@ ssh_delete() {
     valid_name "$u" || { err "Invalid name."; pause; return; }
     ssh_is_managed "$u" || { err "User not found or protected."; pause; return; }
     confirm "Delete '$u' permanently?" || { warn "Cancelled."; pause; return; }
-    pkill -KILL -u "$u" 2>/dev/null
-    if userdel -f "$u"; then
-        ssh_limit_set "$u" 0
-        ssh_acc_forget "$u"
-        declare -F msg_user_remove >/dev/null && msg_user_remove "$u"
-        ok "User '$u' deleted."
-    else
-        err "userdel failed."
-    fi
+    if eg delete ssh "$u"; then ok "User '$u' deleted."; else err "Delete failed."; fi
     pause
 }
 
@@ -1066,13 +1042,13 @@ ssh_edit() {
         1) ui_in "New password (empty = random)" p; [[ -z "$p" ]] && p="$(rand_pass)"
            if echo "${u}:${p}" | chpasswd; then ssh_acc_save "$u" "$p"; ok "Password changed."; echo -e "  ${Y}New password:${N} $p"; else err "Failed."; fi ;;
         2) ask_num "Days from today" 30 1 3650 || { pause; return; }
-           chage -E "$(date -d "+${NUM} days" +%F)" "$u" && ok "Expires: $(ssh_exp_text "$u")" ;;
+           if chage -E "$(date -d "+${NUM} days" +%F)" "$u" && eg restore ssh "$u"; then ok "Active. Expires: $(ssh_exp_text "$u")"; else err "Failed."; fi ;;
         3) ask_num "Max connections (0 = unlimited)" 0 0 100 || { pause; return; }
-           ssh_limit_set "$u" "$NUM" && ok "Limit saved (enforced every ~20s)." ;;
+           ssh_limit_set "$u" "$NUM" && ok "Limit saved." ;;
         4) if passwd -S "$u" 2>/dev/null | awk '{print $2}' | grep -q '^L'; then
-               usermod -U "$u" && ok "Account unlocked."
+               if eg restore ssh "$u"; then ok "Account unlocked."; else err "Not unlocked."; fi
            else
-               usermod -L "$u" && pkill -KILL -u "$u" 2>/dev/null; ok "Account locked."
+               if eg suspend ssh "$u" suspended; then ok "Account locked."; else err "Failed."; fi
            fi ;;
         *) warn "Invalid option" ;;
     esac
@@ -1088,7 +1064,9 @@ ssh_renew() {
     ask_num "Add days" 30 1 3650 || { pause; return; }
     d="$(ssh_exp_days "$u")"; t=$(( $(date +%s) / 86400 ))
     if [[ -z "$d" || "$d" == "-1" || "$d" -lt "$t" ]]; then base="$t"; else base="$d"; fi
-    chage -E "$(date -u -d "@$(( (base + NUM) * 86400 ))" +%F)" "$u" && ok "New expiry: $(ssh_exp_text "$u")"
+    if chage -E "$(date -u -d "@$(( (base + NUM) * 86400 ))" +%F)" "$u" && eg restore ssh "$u"; then
+        ok "New expiry: $(ssh_exp_text "$u") - account active, same password."
+    else err "Renewal failed."; fi
     pause
 }
 
@@ -1101,41 +1079,7 @@ ssh_search() {
 
 
 # connection limiter: kills the oldest extra SSH connections (checks every 20s)
-setup_ssh_limiter() {
-    cat > /usr/local/bin/eyad-limiter.sh <<'LIMEOF'
-#!/bin/bash
-# EYAD TECH - enforce max simultaneous SSH connections per user
-DB=/etc/eyadtech/ssh_limits.db
-while true; do
-    if [[ -s "$DB" ]]; then
-        while IFS='|' read -r u n; do
-            [[ -n "$u" && "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]] || continue
-            # unprivileged sshd processes of this user, newest first
-            ps -eo pid=,etimes=,args= \
-              | awk -v u="$u" '$3=="sshd:" && $5!="[priv]" && ($4==u || index($4,u"@")==1) {print $2, $1}' \
-              | sort -n | tail -n +$((n+1)) \
-              | while read -r _ pid; do kill "$pid" 2>/dev/null; done
-        done < "$DB"
-    fi
-    sleep 20
-done
-LIMEOF
-    chmod +x /usr/local/bin/eyad-limiter.sh
-    cat > /etc/systemd/system/eyad-limiter.service <<'EOF'
-[Unit]
-Description=EYAD TECH SSH connection limiter
-After=network.target ssh.service
-
-[Service]
-ExecStart=/usr/local/bin/eyad-limiter.sh
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload && systemctl enable eyad-limiter && systemctl restart eyad-limiter
-}
+setup_ssh_limiter() { eg_setup; }    # replaced by the Python limiter + bot
 
 # ---------------------------------------------------------------------------
 #  Xray helpers (VMess / VLESS / Trojan / Shadowsocks)
@@ -1156,16 +1100,15 @@ xray_enable_stats() {    # idempotent: per-user traffic counters
 }
 
 xray_status_list() {   # proto label mode(all|active|expired|suspended)
-    local proto="$1" mode="$3" today n=0 p name exp st
-    today="$(date +%F)"
+    local proto="$1" mode="$3" n=0 p name exp st m
+    local -A state=()
+    while IFS='|' read -r p name m st; do [[ "$p" == "$proto" ]] && state[$name]="$st"; done < <(eg list)
     printf "  ${W}%-3s %-18s %-11s %s${N}\n" "#" "Username" "Expires" "State"
-    while IFS='|' read -r p name exp; do
+    while IFS='|' read -r p name exp _; do
         [[ "$p" == "$proto" ]] || continue
-        if grep -q "^${proto}|${name}|" "$SUSP_DB" 2>/dev/null; then st="suspended"
-        elif [[ "$exp" < "$today" ]]; then st="expired"
-        else st="active"; fi
-        [[ "$mode" == "all" || "$st" == "$mode" ]] || continue
-        n=$((n+1)); printf "  ${G}%-3s %-18s %-11s %s${N}\n" "$n" "$name" "$exp" "$st"
+        st="${state[$name]:-active}"
+        [[ "$mode" == "all" || "$st" == "$mode" || ( "$mode" == suspended && "$st" == limit ) ]] || continue
+        n=$((n+1)); printf "  ${G}%-3s %-18s %-11s %s${N}\n" "$n" "$name" "$exp" "$(eg_state_label "$st")"
     done < "$DB_FILE"
     [[ $n -eq 0 ]] && echo -e "  ${Y}(none)${N}"
     echo
@@ -1202,11 +1145,11 @@ xray_conn_info() {   # proto label
 xray_edit_user() {   # proto label
     local proto="$1" label="$2" tag="${1}-ws" name email c today cur base exp id
     ui_page "Edit $label user"
-    xray_list_inline "$proto"
+    xray_status_list "$proto" "$label" all
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
     email="${name}@${proto}"
-    xray_user_exists "$tag" "$email" || { err "User not found (resume it first if suspended)."; pause; return; }
+    grep -q "^${proto}|${name}|" "$DB_FILE" || xray_user_exists "$tag" "$email" || { err "User not found."; pause; return; }
     echo -e "  ${G}1)${N} Extend validity (add days)   ${G}2)${N} Regenerate secret"
     ui_select c
     case "$c" in
@@ -1215,9 +1158,11 @@ xray_edit_user() {   # proto label
            cur="$(grep "^${proto}|${name}|" "$DB_FILE" 2>/dev/null | head -1 | cut -d'|' -f3)"
            if [[ -z "$cur" || "$cur" < "$today" ]]; then base="$today"; else base="$cur"; fi
            exp="$(date -d "$base +${NUM} days" +%F)"
-           sed -i "/^${proto}|${name}|/d" "$DB_FILE"; echo "${proto}|${name}|${exp}" >> "$DB_FILE"
-           ok "New expiry: $exp" ;;
-        2) case "$proto" in
+           sed -i "/^${proto}|${name}|/d" "$DB_FILE"; echo "${proto}|${name}|${exp}|expired" >> "$DB_FILE"
+           if eg restore "$proto" "$name"; then ok "New expiry: $exp - account active, same config."
+           else err "Expiry saved ($exp) but the account could not be re-activated."; fi ;;
+        2) xray_user_exists "$tag" "$email" || { err "Renew / resume the account first."; pause; return; }
+           case "$proto" in
                vless|vmess) id="$(cat /proc/sys/kernel/random/uuid)" ;;
                *)           id="$(tr -d '-' < /proc/sys/kernel/random/uuid)" ;;
            esac
@@ -1232,26 +1177,15 @@ xray_edit_user() {   # proto label
 }
 
 xray_suspend() {     # proto label  (toggle suspend / resume)
-    local proto="$1" label="$2" tag="${1}-ws" name email client
+    local proto="$1" label="$2" name
     ui_page "Suspend / Resume $label user"
     xray_status_list "$proto" "$label" all
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
-    email="${name}@${proto}"
-    touch "$SUSP_DB"; chmod 600 "$SUSP_DB"
-    if xray_user_exists "$tag" "$email"; then
-        client="$(jq -c --arg t "$tag" --arg e "$email" '.inbounds[] | select(.tag==$t) | .settings.clients[] | select(.email==$e)' "$XRAY_CONF")"
-        echo "${proto}|${name}|${client}" >> "$SUSP_DB"
-        if xray_edit --arg t "$tag" --arg e "$email" '(.inbounds[] | select(.tag==$t) | .settings.clients) |= map(select(.email != $e))' && restart_xray; then
-            ok "User suspended (connections stop; data kept)."
-        else
-            sed -i "/^${proto}|${name}|/d" "$SUSP_DB"; err "Failed."
-        fi
-    elif grep -q "^${proto}|${name}|" "$SUSP_DB" 2>/dev/null; then
-        client="$(grep "^${proto}|${name}|" "$SUSP_DB" | head -1 | cut -d'|' -f3-)"
-        if xray_edit --arg t "$tag" --argjson c "$client" '(.inbounds[] | select(.tag==$t) | .settings.clients) += [$c]' && restart_xray; then
-            sed -i "/^${proto}|${name}|/d" "$SUSP_DB"; ok "User resumed."
-        else err "Failed."; fi
+    if xray_user_exists "${proto}-ws" "${name}@${proto}"; then
+        if eg suspend "$proto" "$name" suspended; then ok "User suspended (connections stop; data kept)."; else err "Failed."; fi
+    elif grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null; then
+        if eg restore "$proto" "$name"; then ok "User resumed."; else err "Not resumed."; fi
     else
         err "User not found."
     fi
@@ -1515,7 +1449,7 @@ mon_network() {
 mon_services() {
     local s st
     ui_page "Running services"
-    for s in xray nginx haproxy ssh eyad-ws-ssh eyad-limiter fail2ban ufw cron certbot.timer; do
+    for s in xray nginx haproxy ssh eyad-ws-ssh eyadtech-limiter fail2ban ufw cron certbot.timer; do
         st="$(systemctl is-active "$s" 2>/dev/null)"
         if [[ "$st" == "active" ]]; then printf "  ${G}%-16s %s${N}\n" "$s" "active"
         else printf "  ${Y}%-16s %s${N}\n" "$s" "${st:-not installed}"; fi
@@ -2026,7 +1960,7 @@ logs_live() {
 
 
 # ------------------------------ SERVER TOOLS --------------------------------
-SVC_LIST="xray nginx haproxy ssh eyad-ws-ssh eyad-limiter fail2ban"
+SVC_LIST="xray nginx haproxy ssh eyad-ws-ssh eyadtech-limiter fail2ban"
 
 tools_restart() {
     local c s
@@ -2035,7 +1969,7 @@ tools_restart() {
     ui_select c
     case "$c" in
         1) s="xray" ;; 2) s="nginx" ;; 3) s="ssh" ;; 4) s="eyad-ws-ssh" ;;
-        5) s="xray nginx haproxy eyad-ws-ssh eyad-limiter" ;;
+        5) s="xray nginx haproxy eyad-ws-ssh eyadtech-limiter eyadtech-tgbot" ;;
         *) warn "Invalid option"; pause; return ;;
     esac
     if [[ "$s" == "nginx" ]] && ! nginx -t >/dev/null 2>&1; then err "nginx config test failed - not restarting."; pause; return; fi
@@ -2289,7 +2223,7 @@ msg_proto_note() {
 setup_v2_components() {
     mkdir -p "$MSG_DIR" "$EXPORT_DIR" "$BACKUP_DIR"
     chmod 700 "$EXPORT_DIR" "$BACKUP_DIR"
-    touch "$DB_FILE" "$LIMIT_DB"; touch "$SUSP_DB"; chmod 600 "$SUSP_DB"
+    touch "$DB_FILE"
     xray_enable_stats || true
     setup_ssh_limiter || true
     msg_apply_banner || true
@@ -2407,7 +2341,7 @@ ui_opts() {   # ui_opts "1:Create user" "2:Delete user" ... "0:Back"
         fi
         i=$((i+1))
     done
-    [[ -n "$left" ]] && printf "  ${Y}│${N} %s\n" "$left"
+    [[ -n "$left" ]] && printf "  ${Y}│${N} %s ${Y}│${N}\n" "$left"
     if [[ -n "$zero" ]]; then
         printf "  ${Y}├%s${N}\n" "$(ui_hr)"
         printf "  ${Y}│${N} ${R}%3s < %s${N}\n" "0" "$zero"
@@ -2501,7 +2435,7 @@ write_haproxy_cfg() {   # -> $HAP_CFG.new
         echo "    default_backend bk_ssh"
         echo "backend bk_http"
         echo "    mode tcp"
-        echo "    server nginx 127.0.0.1:8081"
+        echo "    server nginx 127.0.0.1:8081 send-proxy"
         echo "backend bk_ssh"
         echo "    mode tcp"
         echo "    server ssh 127.0.0.1:$sp"
@@ -2637,7 +2571,7 @@ selftest_run() {
     local bad=0 host spec port mode path r d ip a
     host="$(get_host)"; ip="$(get_ip)"
     echo -e "${W}EYAD TECH self-test   host: ${host}  ip: ${ip}${N}\n"
-    for spec in xray nginx ssh eyad-ws-ssh eyad-limiter; do
+    for spec in xray nginx ssh eyad-ws-ssh eyadtech-limiter; do
         if systemctl is-active --quiet "$spec" 2>/dev/null; then echo -e "  ${G}[OK]${N}   service $spec"
         else echo -e "  ${R}[FAIL]${N} service $spec"; bad=$((bad+1)); fi
     done
@@ -2720,7 +2654,7 @@ ssh_add_user() {     # user pass days limit
     useradd -M -s /bin/false "$u" || return 1
     echo "${u}:${p}" | chpasswd || { userdel "$u" 2>/dev/null; return 1; }
     chage -E "$exp" "$u"
-    ssh_limit_set "$u" "$lim"
+    eg register ssh "$u" "$lim"
     ssh_acc_save "$u" "$p"
 }
 
@@ -2816,7 +2750,8 @@ ssh_create() {
     read -rp "$(printf '%b' "  ${C}›${N} Password ${Y}(empty = random)${N} ${Y}:${N} ")" p
     [[ -z "$p" ]] && p="$(rand_pass)"
     ask_num "Days valid" 30 1 3650 || { pause; return; }; days="$NUM"
-    ask_num "Max simultaneous connections (0 = unlimited)" 0 0 100 || { pause; return; }; lim="$NUM"
+    info "0 = unlimited devices"
+    ask_num "Max simultaneous devices" 1 0 100 || { pause; return; }; lim="$NUM"
     ssh_add_user "$u" "$p" "$days" "$lim" || { err "Failed to create the account."; pause; return; }
     echo; ok "SSH account created"
     ui_top
@@ -4534,7 +4469,7 @@ STUNNEL_PEM="/etc/stunnel/stunnel.pem"
 
 # ------------------------------- TELEGRAM -----------------------------------
 pro_load_env() {    # parsed, never sourced
-    BOT_TOKEN=""; CHAT_ID=""; BACKUP_PASS=""
+    BOT_TOKEN=""; CHAT_ID=""; BACKUP_PASS=""; CHANNEL_ID=""; LIMIT_GRACE=""
     [[ -f "$PRO_ENV" ]] || return 1
     local line
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -4542,12 +4477,15 @@ pro_load_env() {    # parsed, never sourced
             BOT_TOKEN=*)   BOT_TOKEN="${line#*=}" ;;
             CHAT_ID=*)     CHAT_ID="${line#*=}" ;;
             BACKUP_PASS=*) BACKUP_PASS="${line#*=}" ;;
+            CHANNEL_ID=*)  CHANNEL_ID="${line#*=}" ;;
+            LIMIT_GRACE=*) LIMIT_GRACE="${line#*=}" ;;
         esac
     done < "$PRO_ENV"
 }
 pro_save_env() {
     mkdir -p "$APP_DIR"
-    ( umask 077; printf 'BOT_TOKEN=%s\nCHAT_ID=%s\nBACKUP_PASS=%s\n' "$BOT_TOKEN" "$CHAT_ID" "$BACKUP_PASS" > "$PRO_ENV" )
+    ( umask 077; printf 'BOT_TOKEN=%s\nCHAT_ID=%s\nBACKUP_PASS=%s\nCHANNEL_ID=%s\nLIMIT_GRACE=%s\n' \
+        "$BOT_TOKEN" "$CHAT_ID" "$BACKUP_PASS" "$CHANNEL_ID" "${LIMIT_GRACE:-120}" > "$PRO_ENV" )
     chmod 600 "$PRO_ENV"
 }
 pro_tg_ready() { pro_load_env; [[ -n "$BOT_TOKEN" && -n "$CHAT_ID" ]]; }
@@ -4562,9 +4500,9 @@ pro_tg_api() {      # pro_tg_api <method> <curl args...>   (token goes through s
     return 1
 }
 pro_html() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-pro_tg_message() {  # <html text>
+pro_tg_message() {  # <html text> [chat id]
     pro_tg_ready || { PRO_TG_ERR="Telegram is not configured"; return 1; }
-    pro_tg_api sendMessage --data-urlencode "chat_id=$CHAT_ID" --data-urlencode "parse_mode=HTML" --data-urlencode "text=$1"
+    pro_tg_api sendMessage --data-urlencode "chat_id=${2:-$CHAT_ID}" --data-urlencode "parse_mode=HTML" --data-urlencode "text=$1"
 }
 pro_tg_document() { # <file> <html caption>
     pro_tg_ready || { PRO_TG_ERR="Telegram is not configured"; return 1; }
@@ -4598,6 +4536,13 @@ pro_telegram_setup() {
         BACKUP_PASS="$p1"
     fi
     [[ -n "$BACKUP_PASS" ]] || { err "A backup password is required."; pause; return; }
+    ui_in "Public channel for notices (@name or ID, '-' = none)${CHANNEL_ID:+ [$CHANNEL_ID]}" v
+    v="${v:-$CHANNEL_ID}"; [[ "$v" == "-" ]] && v=""
+    [[ -z "$v" || "$v" =~ ^(-?[0-9]+|@[A-Za-z0-9_]{4,})$ ]] || { err "Invalid channel."; pause; return; }
+    CHANNEL_ID="$v"
+    info "Seconds an account may stay over its limit before suspension (0 = instant)."
+    ask_num "Limit grace seconds" "${LIMIT_GRACE:-120}" 0 3600 || { pause; return; }
+    LIMIT_GRACE="$NUM"
     pro_save_env
     ok "Saved to $PRO_ENV (600)."
     warn "Write the backup password down somewhere else: you need it to restore on a new VPS."
@@ -4626,7 +4571,7 @@ pro_stage() {       # pro_stage <dir>
              "$SDNS_DIR" /etc/slowdns /etc/dnstt /etc/letsencrypt /etc/stunnel; do
         pro_copy "$st" "$p" || return 1
     done
-    rm -f "$st/rootfs$APP_DIR"/{server_info,.installed,.version,.tls_fallback,watchdog.sh,.watchdog_paused}
+    rm -f "$st/rootfs$APP_DIR"/{server_info,.installed,.version,.tls_fallback,watchdog.sh,.watchdog_paused,bw_state,tg_offset}
 }
 
 pro_backup() {      # -> PRO_LAST
@@ -4866,6 +4811,7 @@ pro_dns_reminder() {
     ui_row "Keep it ${W}DNS only (grey cloud)${N} for SSH, V2Ray, UDP and SlowDNS."
     [[ -n "$(sdns_nshost)" ]] && ui_row "Also point ${W}$(sdns_nshost)${N} to the new IP."
     ui_row "${D}Keep the old VPS running until clients reach the new one.${N}"
+    ui_row "Old VPS: ${W}systemctl disable --now eyadtech-tgbot${N} (one bot, one server)"
     [[ -d "$APP_DIR/openvpn" ]] && ui_row "${D}OpenVPN: menu → 9 → 1 to reinstall the service.${N}"
     ui_bot
 }
@@ -4949,7 +4895,7 @@ pro_ssh_unit() { if systemctl cat ssh.service >/dev/null 2>&1; then echo ssh; el
 pro_services() {    # installed AND wanted (enabled or running); a disabled service is left alone
     local s
     pro_ssh_unit
-    for s in eyad-ws-ssh nginx haproxy xray udp-custom eyad-slowdns stunnel4; do
+    for s in eyad-ws-ssh nginx haproxy xray udp-custom eyad-slowdns stunnel4 eyadtech-limiter eyadtech-tgbot; do
         pro_has_unit "$s" || continue
         [[ "$s" == stunnel4 ]] && ! compgen -G "/etc/stunnel/*.conf" >/dev/null && continue
         systemctl is-enabled --quiet "$s" 2>/dev/null || systemctl is-active --quiet "$s" || continue
@@ -4962,7 +4908,7 @@ pro_ports() {       # pro_ports <service>  -> "tcp:22" / "udp:5300" lines
     case "$1" in
         ssh|sshd)     echo "tcp:$(ssh_port_now)" ;;
         eyad-ws-ssh)  echo "tcp:$PORT_SSHWS" ;;
-        nginx)        for p in 80 8081; do grep -qE "listen[[:space:]]+(127\.0\.0\.1:)?$p;" "$NGINX_CONF" 2>/dev/null && echo "tcp:$p"; done ;;
+        nginx)        for p in 80 8081; do grep -qE "listen[[:space:]]+(127\.0\.0\.1:)?$p[ ;]" "$NGINX_CONF" 2>/dev/null && echo "tcp:$p"; done ;;
         haproxy)      for p in 443 $TLS_EXTRA_PORTS; do grep -qE "bind[[:space:]].*:$p([[:space:]]|$)" "$HAP_CFG" 2>/dev/null && echo "tcp:$p"; done ;;
         xray)         jq -r '.inbounds[]? | select(.port|type=="number") | "tcp:\(.port)"' "$XRAY_CONF" 2>/dev/null ;;
         udp-custom)   p="$(udpc_port)"; [[ -n "$p" ]] && echo "udp:$p" ;;
@@ -4978,7 +4924,7 @@ pro_listening() {   # <tcp|udp> <port>
 pro_probe() {       # is it answering, not only listening?
     case "$1" in
         ssh|sshd)    timeout 8 bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$0" && head -c4 <&3 | grep -q SSH-' "$(ssh_port_now)" 2>/dev/null ;;
-        nginx)       pro_listening tcp 8081 || return 0; curl -s -o /dev/null --max-time 8 http://127.0.0.1:8081/ ;;
+        nginx)       pro_listening tcp 8081 || return 0; curl -s -o /dev/null --max-time 8 --haproxy-protocol http://127.0.0.1:8081/ ;;
         eyad-ws-ssh) timeout 8 bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$0" && printf "GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n" >&3 && head -n1 <&3 | grep -q 101' "$PORT_SSHWS" 2>/dev/null ;;
         *)           return 0 ;;
     esac
@@ -5018,6 +4964,7 @@ pro_watchdog_run() {    # CLI: menu --watchdog
     [[ -f "$WD_PAUSE" ]] && return 0
     exec 9>"$PRO_LOCK"; flock -n 9 || return 0
     host="$(get_ip)"
+    pro_choke_check
     for s in $(pro_services); do
         pro_healthy "$s" && continue
         sleep 3; pro_healthy "$s" && continue          # confirm before touching anything
@@ -5107,7 +5054,7 @@ pro_menu() {
     local c
     while true; do
         ui_page "PRO TOOLS"
-        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Migrate / Restore (.enc)" "5:Long-term SSL" "6:24/7 Port Watchdog" "0:Back"
+        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Migrate / Restore (.enc)" "5:Long-term SSL" "6:24/7 Port Watchdog" "7:Device limits" "0:Back"
         ui_select c
         case "$c" in
             1) pro_telegram_setup ;;
@@ -5116,9 +5063,897 @@ pro_menu() {
             4) pro_migrate_menu ;;
             5) pro_ssl_menu ;;
             6) pro_watchdog_menu ;;
+            7) pro_limits_menu ;;
             0) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
+    done
+}
+
+# ============================================================================
+#  ACCOUNT ENGINE  -  suspend (never delete), device limits, Telegram bot
+# ============================================================================
+EG_CORE="/usr/local/bin/eyadtech-core.py"
+EG_LOCK="/run/eyadtech-core.lock"            # shared by the menu, cron jobs and daemons
+
+eg_write_core() {
+    cat > "$EG_CORE.tmp" <<'EGCORE_EOF'
+#!/usr/bin/env python3
+# EYAD TECH account engine: limits, expiry, suspension, limiter and Telegram bot (standard library only)
+import contextlib, fcntl, html, json, os, pwd, grp, re, shutil, subprocess, sys, time
+import urllib.parse, urllib.request
+
+APP = os.environ.get("EG_APP", "/etc/eyadtech")
+XRAY_CONF = os.environ.get("EG_XRAY", "/usr/local/etc/xray/config.json")
+LOCK = os.environ.get("EG_LOCK", "/run/eyadtech-core.lock")
+ACCESS = os.environ.get("EG_ACCESS", "/var/log/xray/access.log")
+NET = os.environ.get("EG_NET", "/sys/class/net")
+LIMITS = APP + "/user_limits.db"            # proto|name|max_devices|status
+XDB = APP + "/xray_users.db"                # proto|name|expiry|status
+SUSP = APP + "/suspended_xray.json"         # {"proto:name": client}
+PROTOS = ("vless", "vmess", "trojan", "ss")
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+LABEL = {"ssh": "SSH", "vless": "VLESS", "vmess": "VMess", "trojan": "Trojan", "ss": "Shadowsocks"}
+
+
+class Fail(Exception):
+    pass
+
+
+def run(*cmd, stdin=None):
+    try:
+        return subprocess.run(list(cmd), input=stdin, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+@contextlib.contextmanager
+def locked():
+    with open(LOCK, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return [x for x in f.read().split("\n") if x]
+    except FileNotFoundError:
+        return []
+
+
+def write_file(path, text, mode=0o600):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def write_lines(path, lines, mode=0o600):
+    write_file(path, "".join(x + "\n" for x in lines), mode)
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+# ------------------------------- databases ----------------------------------
+def limits():
+    out = {}
+    for line in read_lines(LIMITS):
+        p = line.split("|")
+        if len(p) >= 4 and p[2].isdigit():
+            out[(p[0], p[1])] = [int(p[2]), p[3]]
+    return out
+
+
+def save_limits(d):
+    write_lines(LIMITS, ["%s|%s|%d|%s" % (k[0], k[1], v[0], v[1]) for k, v in sorted(d.items())])
+
+
+def set_limit(proto, name, maxdev=None, status=None):
+    d = limits()
+    rec = d.get((proto, name), [0, "active"])
+    if maxdev is not None:
+        rec[0] = maxdev
+    if status is not None:
+        rec[1] = status
+    d[(proto, name)] = rec
+    save_limits(d)
+
+
+def status_of(proto, name):
+    return limits().get((proto, name), [0, "active"])[1]
+
+
+def xusers():
+    out = {}
+    for line in read_lines(XDB):
+        p = line.split("|")
+        if len(p) >= 3:
+            out[(p[0], p[1])] = [p[2], p[3] if len(p) > 3 else "active"]
+    return out
+
+
+def xdb_status(proto, name, status):
+    d = xusers()
+    if (proto, name) in d:
+        d[(proto, name)][1] = status
+        write_lines(XDB, ["%s|%s|%s|%s" % (k[0], k[1], v[0], v[1]) for k, v in d.items()], 0o644)
+
+
+def drop_row(path, proto, name):
+    pre = "%s|%s|" % (proto, name)
+    if os.path.exists(path):
+        write_lines(path, [x for x in read_lines(path) if not x.startswith(pre)])
+
+
+# ---------------------------------- SSH -------------------------------------
+def ssh_managed(name):
+    try:
+        u = pwd.getpwnam(name)
+    except KeyError:
+        return False
+    if not 1000 <= u.pw_uid < 65534 or u.pw_shell not in ("/bin/false", "/usr/sbin/nologin"):
+        return False
+    groups = {g.gr_name for g in grp.getgrall() if name in g.gr_mem}
+    return not groups & {"sudo", "admin", "root"}
+
+
+def ssh_users():
+    return [u.pw_name for u in pwd.getpwall() if ssh_managed(u.pw_name)]
+
+
+def ssh_expired(name):
+    r = run("getent", "shadow", name)
+    f = r.stdout.strip().split(":")
+    if len(f) < 8 or not f[7].isdigit():
+        return False
+    return int(f[7]) <= int(time.time() // 86400)
+
+
+def ssh_kill(name):
+    run("pkill", "-KILL", "-u", name)
+
+
+# --------------------------------- Xray -------------------------------------
+def load_xray():
+    with open(XRAY_CONF, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def clients(cfg, proto):
+    for ib in cfg.get("inbounds", []):
+        if ib.get("tag") == proto + "-ws":
+            return ib.setdefault("settings", {}).setdefault("clients", [])
+    raise Fail("no %s inbound in the Xray config" % proto)
+
+
+def apply_xray(cfg):
+    """test -> replace -> restart; the old config comes back if anything fails"""
+    tmp = XRAY_CONF[:-5] + ".new.json"
+    write_file(tmp, json.dumps(cfg, indent=2), 0o644)
+    t = run("xray", "run", "-test", "-c", tmp)
+    if t.returncode != 0:
+        os.unlink(tmp)
+        raise Fail("Xray rejected the new config")
+    shutil.copy2(XRAY_CONF, XRAY_CONF + ".bak")
+    os.replace(tmp, XRAY_CONF)
+    run("systemctl", "restart", "xray")
+    time.sleep(float(os.environ.get("EG_SETTLE", "1")))
+    if run("systemctl", "is-active", "--quiet", "xray").returncode != 0:
+        shutil.copy2(XRAY_CONF + ".bak", XRAY_CONF)
+        run("systemctl", "restart", "xray")
+        raise Fail("Xray did not start; previous config restored")
+
+
+def susp_load():
+    return load_json(SUSP, {})
+
+
+def susp_save(d):
+    write_file(SUSP, json.dumps(d, indent=2))
+
+
+def xray_park(cfg, susp, proto, name):
+    """move one client out of cfg into susp; True if cfg changed"""
+    email = "%s@%s" % (name, proto)
+    lst = clients(cfg, proto)
+    hit = [c for c in lst if c.get("email") == email]
+    if not hit:
+        return False
+    susp["%s:%s" % (proto, name)] = hit[0]
+    lst[:] = [c for c in lst if c.get("email") != email]
+    return True
+
+
+def commit_park(cfg, susp):
+    old = susp_load()
+    susp_save(susp)                 # saved first, so a client is never only in memory
+    try:
+        apply_xray(cfg)
+    except Exception:
+        susp_save(old)
+        raise
+
+
+# ------------------------------- operations ---------------------------------
+def valid(proto, name):
+    if proto not in LABEL or not NAME_RE.match(name):
+        raise Fail("invalid account")
+
+
+def is_expired(proto, name):
+    if proto == "ssh":
+        return ssh_expired(name)
+    rec = xusers().get((proto, name))
+    return bool(rec) and rec[0] < time.strftime("%Y-%m-%d")
+
+
+def suspend(proto, name, reason):
+    valid(proto, name)
+    with locked():
+        if proto == "ssh":
+            if not ssh_managed(name):
+                raise Fail("not a managed SSH account")
+            if run("usermod", "-L", name).returncode != 0:
+                raise Fail("usermod -L failed")
+            set_limit(proto, name, status=reason)
+            ssh_kill(name)
+        else:
+            cfg, susp = load_xray(), susp_load()
+            if xray_park(cfg, susp, proto, name):
+                commit_park(cfg, susp)
+            elif "%s:%s" % (proto, name) not in susp:
+                raise Fail("account not found")
+            set_limit(proto, name, status=reason)
+            xdb_status(proto, name, "expired" if reason == "expired" else "suspended")
+
+
+def restore(proto, name):
+    valid(proto, name)
+    with locked():
+        if is_expired(proto, name):
+            raise Fail("account is expired: renew it first")
+        if proto == "ssh":
+            if not ssh_managed(name):
+                raise Fail("account not found")
+            if run("usermod", "-U", name).returncode != 0:
+                raise Fail("usermod -U failed")
+        else:
+            cfg, susp = load_xray(), susp_load()
+            key, email = "%s:%s" % (proto, name), "%s@%s" % (name, proto)
+            lst = clients(cfg, proto)
+            present = any(c.get("email") == email for c in lst)
+            if not present:
+                if key not in susp:
+                    raise Fail("account not found")
+                lst.append(susp[key])
+                apply_xray(cfg)
+            if susp.pop(key, None) is not None:
+                susp_save(susp)
+            xdb_status(proto, name, "active")
+        set_limit(proto, name, status="active")
+
+
+def delete(proto, name):
+    valid(proto, name)
+    with locked():
+        if proto == "ssh":
+            if ssh_exists(name):
+                if not ssh_managed(name):
+                    raise Fail("protected account")
+                ssh_kill(name)
+                if run("userdel", "-f", name).returncode != 0:
+                    raise Fail("userdel failed")
+            acc = APP + "/ssh_accounts.db"
+            if os.path.exists(acc):
+                write_lines(acc, [x for x in read_lines(acc) if not x.startswith(name + "|")])
+        else:
+            cfg, susp = load_xray(), susp_load()
+            email = "%s@%s" % (name, proto)
+            lst = clients(cfg, proto)
+            if any(c.get("email") == email for c in lst):
+                lst[:] = [c for c in lst if c.get("email") != email]
+                apply_xray(cfg)
+            if susp.pop("%s:%s" % (proto, name), None) is not None:
+                susp_save(susp)
+            drop_row(XDB, proto, name)
+        d = limits()
+        d.pop((proto, name), None)
+        save_limits(d)
+    if proto == "ssh" and os.path.exists("/usr/local/bin/menu"):
+        run("/usr/local/bin/menu", "--msg-remove", name)
+
+
+def ssh_exists(name):
+    try:
+        pwd.getpwnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def expire():
+    """suspend every expired account (never delete); returns the newly expired ones"""
+    new = []
+    with locked():
+        lim = limits()
+        for name in ssh_users():
+            if ssh_expired(name) and lim.get(("ssh", name), [0, ""])[1] != "expired":
+                if run("usermod", "-L", name).returncode == 0:
+                    set_limit("ssh", name, status="expired")
+                    ssh_kill(name)
+                    new.append(("ssh", name))
+        if os.path.exists(XRAY_CONF):
+            today = time.strftime("%Y-%m-%d")
+            cfg, susp, changed, done = load_xray(), susp_load(), False, []
+            for (proto, name), (exp, _) in xusers().items():
+                if proto not in PROTOS or exp >= today:
+                    continue
+                moved = xray_park(cfg, susp, proto, name)
+                changed = changed or moved
+                if moved or ("%s:%s" % (proto, name) in susp and lim.get((proto, name), [0, ""])[1] != "expired"):
+                    done.append((proto, name))
+            if changed:
+                commit_park(cfg, susp)
+            for proto, name in done:
+                set_limit(proto, name, status="expired")
+                xdb_status(proto, name, "expired")
+            new += done
+    return new
+
+
+def all_accounts():
+    lim = limits()
+    keys = [("ssh", n) for n in ssh_users()] + [k for k in xusers()]
+    out = []
+    for k in keys:
+        m, s = lim.get(k, [0, "active"])
+        if s == "active" and is_expired(*k):
+            s = "expired"
+        out.append((k[0], k[1], m, s))
+    return out
+
+
+def migrate():
+    """one-time import of the older ssh_limits.db and suspended.db"""
+    old_l, old_s = APP + "/ssh_limits.db", APP + "/suspended.db"
+    if not (os.path.exists(old_l) or os.path.exists(old_s)):
+        return
+    with locked():
+        for line in read_lines(old_l):
+            p = line.split("|")
+            if len(p) >= 2 and p[1].isdigit():
+                set_limit("ssh", p[0], maxdev=int(p[1]))
+        susp = susp_load()
+        for line in read_lines(old_s):
+            p = line.split("|", 2)
+            if len(p) == 3:
+                try:
+                    susp["%s:%s" % (p[0], p[1])] = json.loads(p[2])
+                except ValueError:
+                    continue
+                set_limit(p[0], p[1], status="suspended")
+                xdb_status(p[0], p[1], "suspended")
+        susp_save(susp)
+        for f in (old_l, old_s):
+            if os.path.exists(f):
+                os.replace(f, f + ".migrated")
+
+
+def ensure_log():
+    """access log + trusted client IP header, needed to count Xray devices"""
+    with locked():
+        cfg = load_xray()
+        before = json.dumps(cfg, sort_keys=True)
+        cfg.setdefault("log", {})["access"] = ACCESS
+        for ib in cfg.get("inbounds", []):
+            ss = ib.get("streamSettings") or {}
+            if ss.get("network") == "ws":
+                ss.setdefault("sockopt", {})["trustedXForwardedFor"] = ["X-Eyad-Edge"]
+        os.makedirs(os.path.dirname(ACCESS), exist_ok=True)
+        open(ACCESS, "a").close()
+        for p in (os.path.dirname(ACCESS), ACCESS):
+            with contextlib.suppress(Exception):
+                shutil.chown(p, "nobody", "nogroup")
+        if json.dumps(cfg, sort_keys=True) != before:
+            apply_xray(cfg)
+
+
+# ------------------------------- bandwidth ----------------------------------
+def default_iface():
+    m = re.search(r"\bdev\s+(\S+)", run("ip", "-4", "route", "show", "default").stdout)
+    return m.group(1) if m else os.environ.get("EG_IFACE", "eth0")
+
+
+def bw_tick(reset=False):
+    """add the traffic since the last tick; returns bytes of the current period"""
+    path = APP + "/bw_state"
+    with locked():
+        st = load_json(path, {})
+        iface = default_iface()
+        try:
+            base = "%s/%s/statistics/" % (NET, iface)
+            rx = int(open(base + "rx_bytes").read())
+            tx = int(open(base + "tx_bytes").read())
+        except (OSError, ValueError):
+            return st.get("acc", 0), st.get("since", time.time())
+        try:
+            boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+        except OSError:
+            boot = ""
+        acc, since = st.get("acc", 0), st.get("since", time.time())
+        if st.get("iface") == iface:
+            same = st.get("boot") == boot
+            for cur, last in ((rx, st.get("rx", 0)), (tx, st.get("tx", 0))):
+                acc += cur - last if same and cur >= last else cur
+        total, start = acc, since
+        if reset:
+            acc, since = 0, time.time()
+        write_file(path, json.dumps({"iface": iface, "rx": rx, "tx": tx, "boot": boot, "acc": acc, "since": since}))
+    return total, start
+
+
+# -------------------------------- Telegram ----------------------------------
+def env():
+    d = {}
+    for line in read_lines(APP + "/pro.env"):
+        k, sep, v = line.partition("=")
+        if sep:
+            d[k] = v
+    return d
+
+
+def api(method, params, timeout=20):
+    token = env().get("BOT_TOKEN", "")
+    if not token:
+        raise Fail("Telegram is not configured")
+    data = urllib.parse.urlencode(params).encode()
+    url = "https://api.telegram.org/bot%s/%s" % (token, method)
+    with urllib.request.urlopen(url, data=data, timeout=timeout) as r:
+        return json.load(r).get("result")
+
+
+def server_ip():
+    lines = read_lines(APP + "/server_info")
+    return lines[0] if lines else "unknown"
+
+
+def alert_text(proto, name, maxdev, count, ips):
+    return ("🚫 <b>Device limit exceeded: account suspended</b>\n"
+            "<b>Server:</b> <code>%s</code>\n<b>Username:</b> <code>%s</code>\n<b>Protocol:</b> %s\n"
+            "<b>Allowed:</b> %d   <b>Detected:</b> %d\n<b>Client IPs:</b> %s\n<b>Time:</b> %s") % (
+        server_ip(), html.escape(name), LABEL[proto], maxdev, count,
+        html.escape(", ".join(ips)) or "not visible (tunnelled)", time.strftime("%F %T"))
+
+
+def alert_params(proto, name, text):
+    kb = {"inline_keyboard": [
+        [{"text": "🔄 إعادة تشغيل الكونفيغ", "callback_data": "reactivate:%s:%s" % (proto, name)}],
+        [{"text": "🗑️ حذف الكونفيغ", "callback_data": "delete:%s:%s" % (proto, name)}]]}
+    return {"chat_id": env().get("CHAT_ID", ""), "parse_mode": "HTML", "text": text,
+            "reply_markup": json.dumps(kb, ensure_ascii=False)}
+
+
+# -------------------------------- limiter -----------------------------------
+def ssh_sessions():
+    """{user: (session count, sorted non-loopback IPs)}"""
+    pids = {}
+    for line in run("ps", "-eo", "pid=,args=").stdout.split("\n"):
+        m = re.match(r"\s*(\d+)\s+sshd(?:-session)?: ([A-Za-z0-9_-]+)(?:@\S+)?\s*$", line)
+        if m:
+            pids[m.group(1)] = m.group(2)
+    peers = {}
+    for line in run("ss", "-Htnp", "state", "established").stdout.split("\n"):
+        f = line.split()
+        if len(f) < 4 or "sshd" not in line:
+            continue
+        ip = f[3].rsplit(":", 1)[0].strip("[]").replace("::ffff:", "")
+        if ip.startswith("127.") or ip == "::1":
+            continue
+        for pid in re.findall(r"pid=(\d+)", line):
+            peers[pid] = ip
+    out = {}
+    for pid, user in pids.items():
+        n, ips = out.get(user, (0, set()))
+        if pid in peers:
+            ips.add(peers[pid])
+        out[user] = (n + 1, ips)
+    return {u: (n, sorted(ips)) for u, (n, ips) in out.items()}
+
+
+LOG_RE = re.compile(r"from (?:(?:tcp|udp):)?(\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:.]+):\d+ accepted .*email: (\S+)")
+
+
+class Limiter:
+    WINDOW = 60          # an Xray IP counts for this long after its last new connection
+
+    def __init__(self):
+        self.seen, self.over, self.pos, self.inode = {}, {}, 0, None
+        self.pending = []
+
+    def read_log(self, now):
+        try:
+            st = os.stat(ACCESS)
+        except OSError:
+            return
+        if self.inode is None:
+            self.inode, self.pos = st.st_ino, st.st_size
+        if st.st_ino != self.inode or st.st_size < self.pos:
+            self.inode, self.pos = st.st_ino, 0
+        with open(ACCESS, "rb") as f:
+            f.seek(self.pos)
+            chunk = f.read(8 * 1024 * 1024)
+        end = chunk.rfind(b"\n") + 1
+        self.pos += end
+        for line in chunk[:end].decode("utf-8", "replace").split("\n"):
+            m = LOG_RE.search(line)
+            if not m:
+                continue
+            ip = m.group(1).strip("[]").replace("::ffff:", "")
+            if ip.startswith("127.") or ip == "::1":
+                continue
+            self.seen.setdefault(m.group(2), {})[ip] = now
+        if st.st_size > 50 * 1024 * 1024:
+            os.truncate(ACCESS, 0)
+            self.pos = 0
+
+    def step(self, now=None):
+        now = now or time.time()
+        self.read_log(now)
+        for email in list(self.seen):
+            self.seen[email] = {i: t for i, t in self.seen[email].items() if now - t < self.WINDOW}
+        g = env().get("LIMIT_GRACE", "")
+        grace = int(g) if g.isdigit() else 120
+        ssh, watched = None, set()
+        for (proto, name), (maxdev, status) in limits().items():
+            if status != "active" or maxdev <= 0:
+                self.seen.pop("%s@%s" % (name, proto), None)
+                continue
+            if proto == "ssh":
+                ssh = ssh_sessions() if ssh is None else ssh
+                count, ips = ssh.get(name, (0, []))
+            else:
+                ips = sorted(self.seen.get("%s@%s" % (name, proto), {}))
+                count = len(ips)
+            key = (proto, name)
+            if count <= maxdev:
+                continue
+            watched.add(key)
+            first = self.over.setdefault(key, now)
+            if now - first >= grace:
+                try:
+                    suspend(proto, name, "limit")
+                except Exception as e:
+                    print("suspend %s %s failed: %s" % (proto, name, e), flush=True)
+                    continue
+                print("suspended %s %s (%d > %d)" % (proto, name, count, maxdev), flush=True)
+                self.pending.append(alert_params(proto, name, alert_text(proto, name, maxdev, count, ips)))
+                self.seen.pop("%s@%s" % (name, proto), None)
+                watched.discard(key)
+        self.over = {k: v for k, v in self.over.items() if k in watched}
+
+    def flush(self):
+        while self.pending and env().get("BOT_TOKEN"):
+            try:
+                api("sendMessage", self.pending[0])
+            except Exception as e:
+                print("alert not sent yet: %s" % type(e).__name__, flush=True)
+                return
+            self.pending.pop(0)
+
+
+def limiter_daemon():
+    lim, last_bw = Limiter(), 0
+    while True:
+        try:
+            lim.step()
+            lim.flush()
+            if time.time() - last_bw >= 60:
+                bw_tick()
+                last_bw = time.time()
+        except Exception as e:
+            print("limiter: %s" % e, flush=True)
+        time.sleep(10)
+
+
+# ---------------------------------- bot -------------------------------------
+def authorised(cq):
+    chat = cq.get("message", {}).get("chat", {})
+    want = env().get("CHAT_ID", "")
+    if not want:
+        return False
+    if want.startswith("@"):
+        return "@" + str(chat.get("username", "")).lower() == want.lower()
+    return str(chat.get("id")) == want
+
+
+def handle(cq):
+    def answer(text):
+        with contextlib.suppress(Exception):
+            api("answerCallbackQuery", {"callback_query_id": cq["id"], "text": text[:190]})
+
+    if not authorised(cq):
+        return answer("Not allowed")
+    parts = str(cq.get("data", "")).split(":")
+    if len(parts) != 3 or parts[0] not in ("reactivate", "delete") or parts[1] not in LABEL or not NAME_RE.match(parts[2]):
+        return answer("Unknown button")
+    action, proto, name = parts
+    rec = limits().get((proto, name))
+    if not rec or rec[1] != "limit":
+        return answer("Already handled: nothing changed")
+    try:
+        if action == "reactivate":
+            restore(proto, name)
+            done = "✅ Reactivated by Admin"
+        else:
+            delete(proto, name)
+            done = "🗑️ Deleted Permanently by Admin"
+    except Exception as e:
+        return answer("Failed: %s" % e)
+    answer(done)
+    msg = cq.get("message", {})
+    api("editMessageText", {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
+                            "parse_mode": "HTML",
+                            "text": html.escape(msg.get("text", "")) + "\n\n<b>%s</b>" % done})
+
+
+def bot_daemon():
+    offfile = APP + "/tg_offset"
+    while True:
+        if not (env().get("BOT_TOKEN") and env().get("CHAT_ID")):
+            time.sleep(30)
+            continue
+        try:
+            off = (read_lines(offfile) or ["0"])[0]
+            updates = api("getUpdates", {"offset": off, "timeout": 50,
+                                         "allowed_updates": json.dumps(["callback_query"])}, timeout=70)
+            for u in updates or []:
+                write_lines(offfile, [str(u["update_id"] + 1)])
+                if "callback_query" in u:
+                    try:
+                        handle(u["callback_query"])
+                    except Exception as e:
+                        print("callback: %s" % type(e).__name__, flush=True)
+        except Exception as e:
+            print("bot: %s %s" % (type(e).__name__, getattr(e, "code", "")), flush=True)
+            time.sleep(10)
+
+
+def main(a):
+    migrate()
+    cmd = a[0] if a else ""
+    if cmd == "limit-get":
+        print(limits().get((a[1], a[2]), [0, ""])[0])
+    elif cmd == "limit-set":
+        valid(a[1], a[2])
+        with locked():
+            set_limit(a[1], a[2], maxdev=int(a[3]))
+    elif cmd == "register":
+        with locked():
+            set_limit(a[1], a[2], maxdev=int(a[3]), status="active")
+    elif cmd == "status":
+        print(status_of(a[1], a[2]))
+    elif cmd == "suspend":
+        suspend(a[1], a[2], a[3])
+    elif cmd == "restore":
+        restore(a[1], a[2])
+    elif cmd == "delete":
+        delete(a[1], a[2])
+    elif cmd == "expire":
+        for p, n in expire():
+            print(p, n)
+    elif cmd == "list":
+        for row in all_accounts():
+            print("%s|%s|%d|%s" % row)
+    elif cmd == "ensure-log":
+        ensure_log()
+    elif cmd == "bw":
+        total, since = bw_tick(reset="--reset" in a)
+        print("%.2f %.1f" % (total / 1e9, (time.time() - since) / 3600))
+    elif cmd == "limiter":
+        limiter_daemon()
+    elif cmd == "bot":
+        bot_daemon()
+    else:
+        raise Fail("unknown command")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Fail as e:
+        print(e, file=sys.stderr)
+        sys.exit(3)
+EGCORE_EOF
+    echo "# build: $SCRIPT_BUILD" >> "$EG_CORE.tmp"
+    chmod 700 "$EG_CORE.tmp"; mv -f "$EG_CORE.tmp" "$EG_CORE"
+}
+eg() {
+    [[ -f "$EG_CORE" && "$(tail -n1 "$EG_CORE")" == "# build: $SCRIPT_BUILD" ]] || eg_write_core
+    python3 "$EG_CORE" "$@"
+}
+
+eg_unit() {     # eg_unit <name> <description> <command> [extra unit line]
+    cat > "/etc/systemd/system/$1.service" <<EOF
+[Unit]
+Description=$2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$3
+${4:-Restart=always
+RestartSec=3}
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+eg_setup() {
+    mkdir -p "$APP_DIR" /var/lib/eyadtech
+    eg_write_core || return 1
+    if [[ -f "$XRAY_CONF" ]]; then eg ensure-log || echo "Xray access log not enabled: Xray device limits will not work"; fi
+    # the old bash SSH limiter is replaced
+    systemctl disable --now eyad-limiter >/dev/null 2>&1
+    rm -f /etc/systemd/system/eyad-limiter.service /usr/local/bin/eyad-limiter.sh
+    rm -rf /etc/systemd/system/eyad-limiter.service.d
+    eg_unit eyadtech-limiter "EYAD TECH device limiter" "/usr/bin/python3 $EG_CORE limiter"
+    eg_unit eyadtech-tgbot   "EYAD TECH Telegram bot"   "/usr/bin/python3 $EG_CORE bot"
+    eg_unit eyadtech-postboot "EYAD TECH post-reboot confirmation" "/usr/local/bin/menu --post-boot" "Restart=no"
+    systemctl daemon-reload
+    systemctl enable eyadtech-limiter eyadtech-tgbot eyadtech-postboot >/dev/null 2>&1
+    systemctl restart eyadtech-limiter eyadtech-tgbot
+}
+
+eg_haproxy_sync() {     # Nginx:8081 expects the PROXY header, so HAProxy must send it
+    [[ -f "$HAP_CFG" ]] && grep -qE 'server nginx 127\.0\.0\.1:8081$' "$HAP_CFG" || return 0
+    sed -i -E 's/(server nginx 127\.0\.0\.1:8081)$/\1 send-proxy/' "$HAP_CFG"
+    haproxy -c -q -f "$HAP_CFG" && systemctl try-reload-or-restart haproxy
+    return 0
+}
+
+eg_state_label() { case "$1" in limit) echo "over-limit" ;; *) echo "$1" ;; esac; }
+
+# -------------------------- 03:00 VIP MAINTENANCE ---------------------------
+pro_daily_maintenance() {   # CLI: menu --daily-vip-maintenance
+    local gb hours newly s failed="" active=0 expired=0 susp=0 p n m st ram disk when
+    exec 9>"$PRO_LOCK"; flock -w 300 9 || return 1
+    read -r gb hours < <(eg bw --reset)
+    newly="$(eg expire)" || pro_wd_log "maintenance: expiry check FAILED"
+    sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+    for s in $(pro_services); do
+        if ! pro_config_ok "$s"; then failed+="$s(config) "; continue; fi
+        systemctl restart "$s" 2>>"$WD_LOG" || failed+="$s "
+    done
+    sleep 5
+    for s in $(pro_services); do
+        [[ " $failed" == *" $s "* ]] && continue
+        pro_healthy "$s" || failed+="$s "
+    done
+    exec 9>&-
+    while IFS='|' read -r p n m st; do
+        case "$st" in active) active=$((active+1)) ;; expired) expired=$((expired+1)) ;; limit|suspended) susp=$((susp+1)) ;; esac
+    done < <(eg list)
+    ram="$(free -m | awk '/^Mem:/{printf "%d/%d MB (%d%%)", $3, $2, $3*100/$2}')"
+    disk="$(df -h / | awk 'NR==2{print $3"/"$2" ("$5")"}')"
+    when="$(date '+%F %H:%M %Z')"
+    newly="$(printf '%s' "$newly" | grep -c .)"
+    pro_wd_log "maintenance: ${gb:-?} GB, newly expired $newly, failed: ${failed:-none}"
+    pro_tg_message "📊 <b>Daily Server Report</b>
+<b>Server:</b> <code>$(get_ip)</code>
+<b>Traffic (RX+TX, last ${hours:-?}h):</b> ${gb:-unknown} GB
+<b>Active users:</b> $active
+<b>Expired:</b> $expired  (newly: $newly)
+<b>Suspended:</b> $susp
+<b>RAM:</b> $ram
+<b>Disk:</b> $disk
+<b>Services:</b> ${failed:+⚠️ check: $failed}${failed:-all running ✅}" || pro_wd_log "report not sent: $PRO_TG_ERR"
+
+    # the public notice goes out only when everything really came back
+    [[ -z "$failed" ]] || return 1
+    local notice="🛠 <b>VIP Maintenance &amp; Restart Notice</b>
+Our servers were refreshed and restarted at $when for maximum VIP speed and stability ⚡
+If your app disconnected, just reconnect. Your config is unchanged.
+
+تمت صيانة الخوادم وإعادة تشغيلها لضمان أفضل سرعة واستقرار لمشتركي VIP ✅"
+    pro_tg_message "$notice" || pro_wd_log "notice not sent: $PRO_TG_ERR"
+    if [[ -n "$CHANNEL_ID" ]]; then pro_tg_message "$notice" "$CHANNEL_ID" || pro_wd_log "channel notice not sent: $PRO_TG_ERR"; fi
+    return 0
+}
+
+# ------------------------------- ANTI-CHOKE ---------------------------------
+CHOKE_MARK="/run/eyadtech-choke"
+REBOOT_LOCK="/var/lib/eyadtech/reboot.lock"
+REBOOT_PENDING="/var/lib/eyadtech/reboot.pending"
+
+pro_choked() {      # -> CHOKE_WHY
+    local ram load cpus
+    ram="$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if (t) printf "%d", (t-a)*100/t; else print 0}' "${MEMINFO:-/proc/meminfo}")"
+    read -r load _ < "${LOADAVG:-/proc/loadavg}"
+    cpus="$(nproc)"
+    CHOKE_WHY="RAM ${ram}%, load ${load} on ${cpus} CPU"
+    (( ram >= 92 )) || awk -v l="$load" -v c="$cpus" 'BEGIN{exit !(l >= 2*c)}'
+}
+
+pro_choke_check() {
+    local s host up
+    if ! pro_choked; then rm -f "$CHOKE_MARK"; return 0; fi
+    read -r up _ < "${UPTIMEF:-/proc/uptime}"
+    (( ${up%.*} >= 600 )) || return 0               # let a fresh boot settle
+    host="$(get_ip)"
+    if [[ -z "$(find "$CHOKE_MARK" -mmin -5 2>/dev/null)" ]]; then
+        # Stage 1: soft recovery
+        touch "$CHOKE_MARK"; pro_wd_log "CHOKED ($CHOKE_WHY): soft recovery"
+        sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+        for s in xray nginx haproxy eyad-ws-ssh; do
+            systemctl is-enabled --quiet "$s" 2>/dev/null && pro_config_ok "$s" && systemctl restart "$s" 2>>"$WD_LOG"
+        done
+        pro_tg_message "⚠️ <b>VPS overloaded</b> <code>$host</code>: $CHOKE_WHY. Cache flushed and heavy services restarted." || true
+        return 0
+    fi
+    # Stage 2: still choked on the next check
+    if [[ -n "$(find "$REBOOT_LOCK" -mmin -30 2>/dev/null)" ]]; then
+        pro_wd_alert choke "⚠️ <code>$host</code> still overloaded ($CHOKE_WHY). Rebooted under 30 min ago, not rebooting again."
+        return 0
+    fi
+    if pgrep -x 'apt-get|apt|dpkg' >/dev/null 2>&1; then pro_wd_log "reboot postponed: package install running"; return 0; fi
+    mkdir -p /var/lib/eyadtech; touch "$REBOOT_LOCK" "$REBOOT_PENDING"
+    pro_wd_log "CHOKED ($CHOKE_WHY): rebooting"
+    pro_tg_message "🚨 <b>VPS Choked/Overloaded -&gt; Auto-Rebooting...</b>
+<code>$host</code>: $CHOKE_WHY" || true
+    eg bw >/dev/null 2>&1; sync
+    reboot
+}
+
+pro_post_boot() {       # CLI: menu --post-boot (runs at every boot, speaks only after an auto-reboot)
+    local i s bad
+    [[ -f "$REBOOT_PENDING" ]] || return 0
+    for (( i = 0; i < 18; i++ )); do
+        bad=""
+        for s in $(pro_services); do pro_healthy "$s" || bad+="$s "; done
+        [[ -z "$bad" ]] && break
+        sleep 10
+    done
+    for (( i = 0; i < 30; i++ )); do
+        if [[ -z "$bad" ]]; then pro_tg_message "✅ <b>VPS Back Online &amp; All Services Running</b> <code>$(get_ip)</code>" && break
+        else pro_tg_message "⚠️ <b>VPS back online</b> <code>$(get_ip)</code>, but still down: $bad" && break; fi
+        sleep 10
+    done
+    rm -f "$REBOOT_PENDING"
+}
+
+# ----------------------------- DEVICE LIMITS --------------------------------
+pro_limits_menu() {
+    local i p n m st v
+    local -a rows=()
+    while true; do
+        ui_page "PRO TOOLS  ›  DEVICE LIMITS"
+        mapfile -t rows < <(eg list)
+        printf "  ${W}%-4s %-7s %-18s %-9s %s${N}\n" "#" "Proto" "Username" "Devices" "State"
+        for i in "${!rows[@]}"; do
+            IFS='|' read -r p n m st <<< "${rows[$i]}"
+            (( m > 0 )) || m="no limit"
+            printf "  ${G}%-4s %-7s %-18s %-9s %s${N}\n" "$((i+1))" "$p" "$n" "$m" "$(eg_state_label "$st")"
+        done
+        (( ${#rows[@]} )) || info "No accounts yet."
+        echo; ui_in "Number to edit (empty = back)" v
+        [[ -z "$v" ]] && return
+        [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 1 && v <= ${#rows[@]} )) || { err "Invalid number."; sleep 1; continue; }
+        IFS='|' read -r p n m st <<< "${rows[$((v-1))]}"
+        info "0 = unlimited"
+        ask_num "Max simultaneous devices" "$m" 0 100 || { pause; continue; }
+        if eg limit-set "$p" "$n" "$NUM"; then ok "Saved for $n."; else err "Could not save."; fi
+        sleep 1
     done
 }
 
