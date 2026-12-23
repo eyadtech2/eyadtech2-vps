@@ -7,8 +7,8 @@
 # ============================================================================
 
 SCRIPT_URL="https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh"
-SCRIPT_VERSION="v4.1"
-SCRIPT_BUILD="v4.1"
+SCRIPT_VERSION="v4.2"
+SCRIPT_BUILD="v4.2"
 # box padding counts characters, so a UTF-8 locale is required
 [[ "$(locale charmap 2>/dev/null)" == "UTF-8" ]] || export LC_ALL=C.UTF-8   # bump to force the auto-update on existing servers
 OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me/اسمك إلا بغيتي)
@@ -16,16 +16,15 @@ OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron has a short PATH
 
 # ---------------------------- Colors ----------------------------------------
-# Cyber-Slate palette: cyan / emerald / gold / coral.  256-colour when supported, 16 colours otherwise.
-if [[ "$(locale charmap 2>/dev/null)" != "UTF-8" ]] && locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then export LC_ALL=C.UTF-8; fi
+# Obsidian palette: steel-blue borders, electric cyan, pure white, emerald, coral.  16 colours as fallback.
 _ncol="$(tput colors 2>/dev/null)"; [[ "$_ncol" =~ ^[0-9]+$ ]] || _ncol=8
 if (( _ncol >= 256 )); then
     HC=1
-    R='\033[1;38;5;203m'; G='\033[1;38;5;84m';   Y='\033[38;5;214m';   B='\033[1;38;5;39m'
-    M='\033[38;5;220m';   C='\033[38;5;45m';     W='\033[1;38;5;255m'; N='\033[0m'
-    D='\033[38;5;248m';   BD='\033[38;5;244m';   BGC='\033[48;5;24m\033[1;38;5;255m'
-    BG_OK='\033[48;5;22m\033[1;38;5;84m';  BG_BAD='\033[48;5;52m\033[1;38;5;210m'
-    BG_WARN='\033[48;5;58m\033[1;38;5;220m'; BG_OFF='\033[48;5;238m\033[38;5;252m'
+    R='\033[1;38;5;203m'; G='\033[1;38;5;48m';  Y='\033[38;5;250m';   B='\033[1;38;5;255m'
+    M='\033[38;5;250m';   C='\033[1;38;5;39m';  W='\033[1;38;5;255m'; N='\033[0m'
+    D='\033[38;5;250m';   BD='\033[38;5;60m';   BGC='\033[48;5;24m\033[1;38;5;255m'
+    BG_OK='\033[48;5;22m\033[1;38;5;48m';    BG_BAD='\033[48;5;52m\033[1;38;5;203m'
+    BG_WARN='\033[48;5;236m\033[1;38;5;203m'; BG_OFF='\033[48;5;236m\033[38;5;250m'
 else
     HC=0
     R='\033[1;31m'; G='\033[1;32m'; Y='\033[1;33m'; B='\033[1;34m'
@@ -35,6 +34,7 @@ else
     BG_WARN='\033[43m\033[0;30m'; BG_OFF='\033[47m\033[0;30m'
 fi
 unset _ncol
+UI_W=""; UI_TN=0; UI_FOOT=""
 _UI_RE=$'\033\\[[0-9;]*m'                 # matches one colour sequence
 
 # ---------------------------- Paths / Constants -----------------------------
@@ -165,12 +165,12 @@ check_domain_dns() {
         ok "DNS check passed ($d -> $ip)"; return 0
     fi
     err "Domain does NOT point to this server."
-    echo -e "  ${Y}Server IP         :${N} $ip"
-    echo -e "  ${Y}Domain resolves to:${N} ${resolved:-nothing (no A record)}"
-    if [[ -n "$resolved" ]] && is_cf_ip "$(head -1 <<<"$resolved")"; then
-        warn "This domain is proxied by Cloudflare (orange cloud). Set it to 'DNS only' until SSL is issued."
-    fi
-    warn "Set the A record to $ip (Cloudflare: 'DNS only'), wait a bit, then retry."
+    ui_title "DNS"
+    ui_kv "Server IP" "$ip"
+    ui_kv "Resolves" "$(tr '\n' ' ' <<<"${resolved:-nothing}")"
+    if [[ -n "$resolved" ]] && is_cf_ip "$(head -1 <<<"$resolved")"; then ui_kv "Cloudflare" "proxied: set DNS only"; fi
+    ui_kv "Required" "A record -> $ip"
+    ui_bot
     return 1
 }
 
@@ -542,7 +542,7 @@ EOF
 upgrade_ssh_ws() {
     clear
     ui_banner
-    ui_phase "UPDATE" "Applying the new version"
+    ui_phase "UPDATE"
     : >> "$LOG_FILE"; STEP_N=0; STEP_T=10
     run_step "Network tuning (BBR, limits)"    setup_network_tuning || true
     run_step "SSH keep-alive tuning"           configure_ssh_tuning || true
@@ -606,22 +606,20 @@ ask_install_domain() {
     cur="$(get_domain)"
     while true; do
         echo
-        ui_title "DOMAIN REQUIRED  (SSL / TLS on 443)"
-        ui_row "Point an ${Y}A record${N} to this server:"
-        ui_val "$W" "$(get_ip)"
-        ui_row "${D}Cloudflare: use \"DNS only\" (grey cloud) until SSL is issued${N}"
+        ui_title "DOMAIN (SSL / TLS)"
+        ui_kv "A record" "$(get_ip)"
+        ui_kv "Cloudflare" "DNS only"
         ui_bot
         if [[ -n "$cur" ]]; then
             ui_in "Domain [$cur]" d || { err "No input."; exit 1; }
             d="${d:-$cur}"
         else
-            ui_in "Domain (e.g. vpn.example.com)" d || { err "No input."; exit 1; }
+            ui_in "Domain" d || { err "No input."; exit 1; }
         fi
         d="$(clean_domain "$d")"
         if cf_ask_token "$d"; then cf_main_record "$d"; cf_issue_origin_cert "$d"
         elif [[ -s "$CF_TOKEN_FILE" ]]; then cf_issue_origin_cert "$d"; fi
         if check_domain_dns "$d"; then INSTALL_DOMAIN="$d"; break; fi
-        echo; warn "Fix the DNS record then try again (Ctrl+C to cancel)."
     done
     INSTALL_EMAIL=""
     echo
@@ -632,14 +630,14 @@ full_install() {
     ui_banner
     echo
     : > "$LOG_FILE"; STEP_N=0; STEP_T=20
-    ui_phase "PHASE 1 · SYSTEM & KERNEL TUNING" "Swap, clock, packages"
+    ui_phase "PHASE 1 · SYSTEM & KERNEL TUNING"
     run_step "Swap (2GB, if needed)"                  setup_swap || true
     run_step "Time sync (NTP)"                         setup_time_sync || true
     run_step "Preparing (curl, dig)" pre_install_deps || return 1
     ask_install_domain
     [[ -n "$CF_ZONE" ]] && STEP_T=$(( STEP_T + 1 ))
     run_step "Updating system & installing packages" install_packages || return 1
-    ui_phase "PHASE 2 · CORE & PROTOCOL ENGINES" "Xray, SSH, bridges, firewall"
+    ui_phase "PHASE 2 · CORE & PROTOCOL ENGINES"
     run_step "Installing Xray-core"                  install_xray     || return 1
     run_step "Configuring SSH (password login)"      configure_ssh    || return 1
     run_step "Network tuning (BBR, limits)"          setup_network_tuning || true
@@ -650,10 +648,9 @@ full_install() {
     run_step "Fail2Ban (SSH protection)"              f2b_install || warn "Fail2Ban skipped - retry from menu → 11 → 2."
     run_step "BadVPN UDPGW (compiling)"              udpgw_setup || true
     run_step "Installing extra tools (limiter/stats/msg)" setup_v2_components || true
-    ui_phase "PHASE 3 · SSL, SECURITY & AUTOMATION" "Certificate, extra engines, shortcut"
+    ui_phase "PHASE 3 · SSL, SECURITY & AUTOMATION"
     if ! run_step "Nginx + SSL certificate" issue_ssl "$INSTALL_DOMAIN" "$INSTALL_EMAIL"; then
         if ! ssl_fail_hint; then warn "SSL step failed. Last log lines:"; tail -8 "$LOG_FILE"; fi
-        warn "Retry later: menu → 10 (check ports 80/443 at your VPS provider)."
     fi
     fallback_active && warn "Let's Encrypt is not ready: a temporary certificate is active, retried every 15 minutes."
     if ! udp_available || ! udpc_installed; then
@@ -690,16 +687,15 @@ count_xray() {
     jq -r --arg t "$1" '[.inbounds[] | select(.tag==$t) | .settings.clients | length] | add // 0' "$XRAY_CONF" 2>/dev/null || echo 0
 }
 
-_row() { ui_kv "$1" "$2"; }
 
-mem_bar() {   # mem_bar <used_mb> <total_mb>
+mem_bar() {   # mem_bar <used> <total> <width>
     local used="${1:-0}" total="${2:-1}" w="${3:-14}" pct f i on="" off="" col="$C"
     [[ "$used" =~ ^[0-9]+$ ]] || used=0
     [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 )) || total=1
     pct=$(( used * 100 / total )); (( pct > 100 )) && pct=100
     f=$(( pct * w / 100 ))
     for (( i = 0; i < w; i++ )); do if (( i < f )); then on+="█"; else off+="░"; fi; done
-    (( pct >= 70 )) && col="$Y"
+    (( pct >= 70 )) && col="$W"
     (( pct >= 90 )) && col="$R"
     printf '%b%s%b%s%b %s%%' "$col" "$on" "$BD" "$off" "$N" "$pct"
 }
@@ -713,51 +709,53 @@ svc_chip() {   # svc_chip <label> <optional 0|1> <unit> [unit...]   green = runn
 }
 
 draw_header() {
-    clear
-    local os ru rt up dom la1 la2 la3 cols bw ncol i=0 line="" vps vcol badge spec label opt units
+    _ui_size; clear
+    local os ru rt up dom la1 la2 la3 cols bw ncol vps vcol spec label opt units
+    local -a cells=()
     load_server_info
     os="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
     read -r rt ru < <(free -m | awk '/^Mem:/{print $2, $3}')
     read -r la1 la2 la3 _ < /proc/loadavg
     up="$(uptime -p | sed 's/^up //; s/ weeks\?/w/; s/ days\?/d/; s/ hours\?/h/; s/ minutes\?/m/; s/,//g')"
-    dom="$(get_domain)"; badge="$(tls_badge)"; [[ -z "$dom" ]] && dom="Not Set"
+    dom="$(get_domain)"; [[ -z "$dom" ]] && dom="not set"
     cpu_fast
-    cols="$(ui_cols)"; bw=$(( cols - 28 )); (( bw > 30 )) && bw=30; (( bw < 10 )) && bw=10
+    cols="$(ui_cols)"; bw=$(( cols - 29 )); (( bw > 30 )) && bw=30; (( bw < 8 )) && bw=8
 
     ui_banner
     ui_title "SYSTEM & HOST"
     ui_row "${D}${os} · up ${up}${N}"
-    if (( cols >= 56 )); then ui_row "${D}CPU${N} $(mem_bar "$CPU_PCT" 100 "$bw") ${D}load ${la1} ${la2} ${la3}${N}"
-    else ui_row "${D}CPU${N} $(mem_bar "$CPU_PCT" 100 "$bw")"; ui_row "${D}    load ${la1} ${la2} ${la3}${N}"; fi
-    ui_row "${D}RAM${N} $(mem_bar "$ru" "$rt" "$bw") ${D}${ru}/${rt} MB${N}"
+    ui_blank
+    ui_row "${D}CPU ${N} $(mem_bar "$CPU_PCT" 100 "$bw")"
+    ui_row "${D}RAM ${N} $(mem_bar "$ru" "$rt" "$bw") ${D}${ru}/${rt}M${N}"
+    ui_row "${D}LOAD${N} ${W}${la1}  ${la2}  ${la3}${N}"
+    ui_blank
     ui_kv "IP" "$SERVER_IP"
-    ui_kv "DOMAIN" "$dom"
-    ui_row "           ${badge}"
+    ui_domain "$dom"
     ui_kv "ISP · CITY" "$SERVER_ISP · $SERVER_CITY"
-    vps="$(vps_short)"; vcol="$BG_OK"
-    if [[ "$vps" == *EXPIRED* ]]; then vcol="$BG_BAD"
-    elif [[ "$vps" == "Not set"* ]]; then vcol="$BG_OFF"
-    elif [[ "$vps" =~ (^|\ )([0-9]+)d\  ]] && (( BASH_REMATCH[2] < 7 )); then vcol="$BG_WARN"; fi
-    ui_row "${D}VPS EXPIRY${N} ${vcol} ${vps} ${N}"
+    vps="$(vps_short)"; vps="${vps% (PRO TOOLS*}"; vcol="$G"
+    if [[ "$vps" == *EXPIRED* ]]; then vcol="$R"
+    elif [[ "$vps" == "Not set"* ]]; then vcol="$D"
+    elif [[ "$vps" =~ (^|\ )([0-9]+)d\  ]] && (( BASH_REMATCH[2] < 7 )); then vcol="$R"; fi
+    ui_row "${D}VPS EXPIRY${N} ${BD}›${N} ${vcol}${vps}${N}"
     ui_kv "OWNER" "$OWNER_NAME"
 
     ui_sec "ENGINES"
-    ncol=2; (( cols >= 45 )) && ncol=3; (( cols >= 71 )) && ncol=5
+    ncol=2; (( cols >= 52 )) && ncol=3; (( cols >= 76 )) && ncol=5
     for spec in "SSH|0|ssh sshd" "SSH-WS|0|eyad-ws-ssh" "NGINX|0|nginx" "XRAY|0|xray" "HAPROXY|1|haproxy" \
                 "UDP-CUSTOM|1|udp-custom udp_custom udpcustom" "SLOWDNS|1|eyad-slowdns" \
                 "OPENVPN|1|eyad-openvpn@udp eyad-openvpn@tcp openvpn-server@eyad-udp openvpn-server@eyad-tcp" \
                 "UDPGW|1|eyad-udpgw" "HYSTERIA|1|eyad-hysteria"; do
         IFS='|' read -r label opt units <<< "$spec"
         # shellcheck disable=SC2086
-        line+="$(svc_chip "$label" "$opt" $units)$(printf '%*s' $(( 11 - ${#label} )) '')"
-        i=$(( i + 1 ))
-        if (( i % ncol == 0 )); then _ui_line "$line"; line=""; fi
+        cells+=("$(svc_chip "$label" "$opt" $units)")
     done
-    [[ -n "$line" ]] && _ui_line "$line"
+    _ui_grid "$ncol" "${cells[@]}"
 
     ui_sec "ACCOUNTS"
-    ui_row "${BGC} ONLINE $(count_online) ${N}"
-    ui_row "${D}SSH${N} ${G}$(count_ssh)${N} · ${D}VMESS${N} ${G}$(count_xray vmess-ws)${N} · ${D}VLESS${N} ${G}$(count_xray vless-ws)${N} · ${D}TROJAN${N} ${G}$(count_xray trojan-ws)${N} · ${D}SS${N} ${G}$(count_xray ss-ws)${N}"
+    ncol=2; (( cols >= 52 )) && ncol=3
+    _ui_grid "$ncol" "${D}ONLINE ${N}${G}$(count_online)${N}" "${D}SSH    ${N}${W}$(count_ssh)${N}" \
+        "${D}VMESS  ${N}${W}$(count_xray vmess-ws)${N}" "${D}VLESS  ${N}${W}$(count_xray vless-ws)${N}" \
+        "${D}TROJAN ${N}${W}$(count_xray trojan-ws)${N}" "${D}SS     ${N}${W}$(count_xray ss-ws)${N}"
     ui_bot
 }
 
@@ -788,27 +786,17 @@ make_link() {
     esac
 }
 
-print_links() {
-    local proto="$1" id="$2" name="$3" l
-    echo
+print_links() {   # unbordered, copy-ready
+    local proto="$1" id="$2" name="$3" l h=""
     if [[ "$proto" == vless ]]; then
         while IFS= read -r l; do
-            if [[ "$l" == vless://* ]]; then ui_val "$G" "$l"; else ui_val "$C" "$l"; fi
+            if [[ "$l" == "── "* ]]; then h="${l#── }"; h="${h% ──}"
+            elif [[ "$l" == vless://* ]]; then ui_copyline "VLESS ${h}" "$l"; fi
         done < <(vless_links_text "$id" "$name")
         return
     fi
-    if tls_up; then
-        pem_cert_active && warn "The 443 certificate is not publicly trusted: clients may need 'allow insecure'."
-        ui_head "${proto^^} · TLS · 443"
-        ui_val "$G" "$(make_link "$proto" "$id" "$name" tls)"
-        echo
-    else
-        warn "Port 443 is NOT available (no SSL certificate, or HAProxy is down)."
-        info "Fix: menu → 10 → 1, then menu → 11 → 9 → 2 (self-test)."
-    fi
-    if [[ "$proto" == "trojan" ]] && ! tls_up; then warn "Trojan needs TLS - the port-80 link below usually does NOT work in v2ray apps."; fi
-    ui_head "${proto^^} · NON-TLS · 80"
-    ui_val "$G" "$(make_link "$proto" "$id" "$name" none)"
+    tls_up && ui_copyline "${proto^^} TLS · 443" "$(make_link "$proto" "$id" "$name" tls)"
+    ui_copyline "${proto^^} · 80" "$(make_link "$proto" "$id" "$name" none)"
 }
 
 # ============================================================================
@@ -848,19 +836,16 @@ xray_get_secret() {   # tag email
 
 xray_create() {   # proto label
     save_on_change_backup
-    local proto="$1" label="$2" tag="${1}-ws" name days exp id email client
-    ui_page "${label^^} MANAGER › CREATE USER"
+    local proto="$1" label="$2" tag="${1}-ws" name days exp id email client lim dev cap
+    ui_page "${label^^} › CREATE USER"
     ui_in "Username" name
-    valid_name "$name" || { err "Invalid name (3-32 chars: letters, numbers, _ -)"; pause; return; }
+    valid_name "$name" || { err "Invalid name (3-32: letters, numbers, _ -)"; pause; return; }
     email="${name}@${proto}"
     xray_user_exists "$tag" "$email" && { err "User already exists."; pause; return; }
-    grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' exists but is expired / suspended: renew or delete it."; pause; return; }
-    ui_in "Days valid [30]" days; days="${days:-30}"
-    [[ "$days" =~ ^[0-9]+$ ]] || { err "Days must be a number."; pause; return; }
+    grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' is expired or suspended: renew or delete it."; pause; return; }
+    ask_num "Days" 30 0 3650 || { pause; return; }; days="$NUM"
     exp="$(date -d "+${days} days" +%F)"
-    info "0 = unlimited devices"
-    ask_num "Max simultaneous devices" 1 0 100 || { pause; return; }
-    local lim="$NUM"
+    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
     ask_gb || { pause; return; }
 
     case "$proto" in
@@ -879,16 +864,14 @@ xray_create() {   # proto label
         || { err "Failed to edit Xray config."; pause; return; }
     restart_xray || { pause; return; }
     mkdir -p "$APP_DIR"; echo "${proto}|${name}|${exp}|active" >> "$DB_FILE"
-    eg register "$proto" "$name" "$lim" || warn "Device limit not saved."
-    eg quota-set "$proto" "$name" "$GB" || warn "Data cap not saved."
+    dev="$lim"; (( lim == 0 )) && dev="unlimited"
+    eg register "$proto" "$name" "$lim" >/dev/null 2>&1 || dev="NOT SAVED"
+    cap="unlimited"; (( GB > 0 )) && cap="$GB GB"
+    eg quota-set "$proto" "$name" "$GB" >/dev/null 2>&1 || cap="NOT SAVED"
 
-    echo
-    ok "$label user created"
-    echo -e "  ${Y}Username :${N} $name"
-    echo -e "  ${Y}Secret   :${N} $id"
-    echo -e "  ${Y}Expires  :${N} $exp"
-    echo -e "  ${Y}Devices  :${N} $([[ $lim -gt 0 ]] && echo "$lim" || echo unlimited)"
-    echo -e "  ${Y}Data cap :${N} $([[ $GB -gt 0 ]] && echo "$GB GB" || echo unlimited)"
+    ui_page "${label^^} › ACCOUNT"
+    account_summary "$name" "Secret" "$id" "$exp" "$dev" "$cap"
+    (( ${#id} + 19 > $(ui_cols) )) && ui_copyline "SECRET" "$id"
     print_links "$proto" "$id" "$name"
     print_eyad_uri "$proto" "$name" "$id"
     pause
@@ -902,38 +885,33 @@ xray_delete() {   # proto label
     ui_in "Username to delete" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
     grep -q "^${proto}|${name}|" "$DB_FILE" || xray_user_exists "${proto}-ws" "${name}@${proto}" || { err "User not found."; pause; return; }
-    confirm "Delete '$name' permanently?" || { warn "Cancelled."; pause; return; }
+    confirm "Delete '$name' permanently?" || return
     if eg delete "$proto" "$name"; then ok "User '$name' deleted."; else err "Delete failed."; fi
     pause
 }
 
 xray_list_inline() {  # proto
     local proto="$1" tag="${1}-ws" email name exp n=0
-    ui_thead "#" "Username" "Expires"
+    ui_thead "#" "Username" ""
     while read -r email; do
         [[ -z "$email" ]] && continue
         name="${email%@*}"
         exp="$(grep -F "${proto}|${name}|" "$DB_FILE" 2>/dev/null | head -1 | cut -d'|' -f3)"
         n=$((n+1)); ui_trow "$n" "$name" "" "expires ${exp:--}"
     done < <(jq -r --arg t "$tag" '.inbounds[] | select(.tag==$t) | .settings.clients[].email' "$XRAY_CONF" 2>/dev/null)
-    [[ $n -eq 0 ]] && ui_note "(no users)"
-    echo
+    ui_tend
 }
 
-xray_list() {
-    ui_page "${2^^} MANAGER › USERS"
-    xray_list_inline "$1"; pause
-}
 
 xray_show() {
     local proto="$1" tag="${1}-ws" name id
-    ui_page "${2^^} MANAGER › SHOW LINK"
+    ui_page "${2^^} › SHOW LINK"
     xray_list_inline "$proto"
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
     id="$(xray_get_secret "$tag" "${name}@${proto}")"
     [[ -z "$id" ]] && { err "User not found."; pause; return; }
-    echo -e "  ${Y}Secret :${N} $id"
+    ui_copyline "SECRET" "$id"
     print_links "$proto" "$id" "$name"
     pause
 }
@@ -957,26 +935,25 @@ cleanup_expired() {   # locks / parks expired accounts - it never deletes
 domain_setup() {
     save_on_change_backup
     local d email
-    ui_page "DOMAIN & SSL  ›  SET MAIN DOMAIN"
+    ui_page "DOMAIN & SSL › SET MAIN DOMAIN"
     if origin_active && [[ ! -s "$CF_TOKEN_FILE" && -z "$CF_TOKEN" ]]; then
-        info "Cloudflare Origin certificate mode is ON: Certbot is not used."
-        info "To use Let's Encrypt: rm $APP_DIR/.origin_cert && touch $APP_DIR/.no_origin_ca"
+        ui_title "CERTIFICATE"; ui_kv "Mode" "Cloudflare Origin CA"; ui_kv "Certbot" "off"; ui_bot
+        ui_copyline "SWITCH TO LET'S ENCRYPT" "rm $APP_DIR/.origin_cert && touch $APP_DIR/.no_origin_ca"
         pause; return
     fi
-    ui_in "Domain (e.g. vpn.example.com)" d
+    ui_in "Domain" d
     d="$(clean_domain "$d")"
     if cf_ask_token "$d"; then cf_main_record "$d"; fi
     if cf_issue_origin_cert "$d"; then pause; return; fi
     check_domain_dns "$d" || { pause; return; }
     email=""
-    info "Updating Nginx and requesting certificate (may take a minute)..."
+    info "Requesting certificate..."
     if issue_ssl "$d" "$email" >>"$LOG_FILE" 2>&1; then
-        if fallback_active; then echo; warn "Temporary certificate installed: Let's Encrypt is retried every 15 minutes."
-        else echo; ok "SSL installed for $d  (auto-renew is handled by certbot)"; fi
+        if fallback_active; then warn "Temporary certificate active (retry every 15 min)."
+        else ok "SSL installed for $d"; fi
     else
         if ! ssl_fail_hint; then
-            err "Certificate request failed. Last log lines:"; tail -8 "$LOG_FILE"
-            warn "Make sure ports 80 and 443 are open in your VPS provider's firewall."
+            err "Certificate request failed."; tail -8 "$LOG_FILE" | ui_block "LOG"
         fi
     fi
     pause
@@ -990,7 +967,8 @@ main_menu() {
     STEP_T=0
     while true; do
         draw_header
-        ui_opts "@PROTOCOLS & ACCOUNTS" "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" \
+        echo
+        UI_FOOT="x:Exit" ui_opts "@PROTOCOLS & ACCOUNTS" "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" \
             "@TUNNEL & UDP ENGINES" "6:UDP Custom" "7:SlowDNS" "8:OpenVPN XOR" "9:Hysteria v1.3.5" \
             "@SYSTEM & PRO TOOLS" "10:Domain & SSL" "11:Server & Security" "12:PRO TOOLS"
         ui_select c
@@ -1146,12 +1124,11 @@ ssh_table() {        # ssh_table <all|active|expired|online> [search]
             expired) [[ "$st" == "expired" ]] || continue ;;
             online)  [[ "$on" -gt 0 ]] || continue ;;
         esac
-        lim="$(ssh_limit_get "$u")"; mark=""; ssh_is_managed "$u" || mark="*"
+        lim="$(ssh_limit_get "$u")"; mark=""; ssh_is_managed "$u" || mark=" · protected"
         n=$((n+1))
-        ui_trow "$n" "${u}${mark}" "$st" "expires $(ssh_exp_text "$u") · online $on · limit ${lim:--}"
+        ui_trow "$n" "$u" "$st" "expires $(ssh_exp_text "$u") · online $on · limit ${lim:--}${mark}"
     done < <(ssh_users)
-    [[ $n -eq 0 ]] && ui_note "(none)"
-    ui_note "* = protected account (not managed by this script)"
+    ui_tend
 }
 ssh_list_inline() { ssh_table all; echo; }
 
@@ -1159,26 +1136,28 @@ ssh_list_inline() { ssh_table all; echo; }
 
 ssh_bulk() {
     save_on_change_backup
-    local prefix cnt days lim i u p out="" f
-    ui_page "SSH MANAGER › BULK CREATE"
-    ui_in "Username prefix (e.g. eyad)" prefix
+    local prefix cnt days lim i u p out="" f n=0
+    ui_page "SSH › BULK CREATE"
+    ui_in "Username prefix" prefix
     valid_name "${prefix}01" || { err "Invalid prefix."; pause; return; }
-    ask_num "How many accounts" 5 1 100 || { pause; return; }; cnt="$NUM"
-    ask_num "Days valid" 30 1 3650 || { pause; return; }; days="$NUM"
-    ask_num "Max simultaneous devices (0 = unlimited)" 1 0 100 || { pause; return; }; lim="$NUM"
-    confirm "Create $cnt accounts (${prefix}01 ...)?" || { warn "Cancelled."; pause; return; }
+    ask_num "Accounts" 5 1 100 || { pause; return; }; cnt="$NUM"
+    ask_num "Days" 30 1 3650 || { pause; return; }; days="$NUM"
+    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
+    confirm "Create $cnt accounts (${prefix}01 ...)?" || return
     for ((i=1; i<=cnt; i++)); do
         u="$(printf '%s%02d' "$prefix" "$i")"
         if id "$u" &>/dev/null; then warn "skip $u (exists)"; continue; fi
         p="$(rand_pass)"
-        if ssh_add_user "$u" "$p" "$days" "$lim"; then
-            out+="${u} | ${p} | $(ssh_exp_text "$u")"$'\n'
+        if ssh_add_user "$u" "$p" "$days" "$lim" >/dev/null; then
+            out+="${u} | ${p} | $(ssh_exp_text "$u")"$'\n'; n=$((n+1))
         else
             err "failed: $u"
         fi
     done
-    echo; echo -e "  ${W}Username | Password | Expires${N}"; echo -e "${G}${out}${N}"
-    if [[ -n "$out" ]] && confirm "Save to a file (root-only, chmod 600)?"; then
+    echo; ui_title "CREATED"; ui_kv "Accounts" "$n"; ui_kv "Columns" "user | password | expires"; ui_bot
+    [[ -n "$out" ]] && { echo; ui_val "$G" "${out%$'\n'}"; }
+    echo
+    if [[ -n "$out" ]] && confirm "Save to a root-only file?"; then
         f="$EXPORT_DIR/ssh-bulk-$(date +%F-%H%M).txt"
         save_export "$f" "Host: $(get_host)  Ports: 80 / 443 / 22"$'\n'"$out"
         ok "Saved: $f"
@@ -1202,18 +1181,18 @@ ssh_delete() {
 ssh_edit() {
     save_on_change_backup
     local u c p
-    ui_page "SSH MANAGER › EDIT USER"
+    ui_page "SSH › EDIT USER"
     ssh_list_inline
     ui_in "Username" u
     if ! { valid_name "$u" && ssh_is_managed "$u"; }; then err "User not found or protected."; pause; return; fi
-    ui_opts "1:Change password" "2:Set expiry (days from today)" "3:Connection limit" "4:Lock / Unlock"
+    ui_opts "1:Change password" "2:Set expiry (days from today)" "3:Device limit" "4:Lock / Unlock"
     ui_select c
     case "$c" in
-        1) ui_in "New password (empty = random)" p; [[ -z "$p" ]] && p="$(rand_pass)"
-           if echo "${u}:${p}" | chpasswd; then ssh_acc_save "$u" "$p"; ok "Password changed."; echo -e "  ${Y}New password:${N} $p"; else err "Failed."; fi ;;
-        2) ask_num "Days from today" 30 1 3650 || { pause; return; }
+        1) ui_in "Password" p; [[ -z "$p" ]] && p="$(rand_pass)"
+           if echo "${u}:${p}" | chpasswd; then ssh_acc_save "$u" "$p"; ok "Password changed."; ui_copyline "PASSWORD" "$p"; else err "Failed."; fi ;;
+        2) ask_num "Days" 30 1 3650 || { pause; return; }
            if chage -E "$(date -d "+${NUM} days" +%F)" "$u" && eg restore ssh "$u"; then ok "Active. Expires: $(ssh_exp_text "$u")"; else err "Failed."; fi ;;
-        3) ask_num "Max connections (0 = unlimited)" 0 0 100 || { pause; return; }
+        3) ask_num "Devices" 1 0 100 || { pause; return; }
            ssh_limit_set "$u" "$NUM" && ok "Limit saved." ;;
         4) if passwd -S "$u" 2>/dev/null | awk '{print $2}' | grep -q '^L'; then
                if eg restore ssh "$u"; then ok "Account unlocked."; else err "Not unlocked."; fi
@@ -1244,8 +1223,8 @@ ssh_renew() {
 
 ssh_search() {
     local q
-    ui_page "SSH MANAGER › SEARCH"
-    ui_in "Username (or part of it)" q
+    ui_page "SSH › SEARCH"
+    ui_in "Username" q
     echo; ssh_table all "$q"; pause
 }
 
@@ -1282,8 +1261,7 @@ xray_status_list() {   # proto label mode(all|active|expired|suspended)
         [[ "$mode" == "all" || "$st" == "$mode" || ( "$mode" == suspended && ( "$st" == limit || "$st" == quota ) ) ]] || continue
         n=$((n+1)); ui_trow "$n" "$name" "$(eg_state_label "$st")" "expires $exp"
     done < "$DB_FILE"
-    [[ $n -eq 0 ]] && ui_note "(none)"
-    echo
+    ui_tend
 }
 
 xray_account_text() {  # proto secret name
@@ -1304,10 +1282,10 @@ xray_conn_info() {   # proto label
     local proto="$1" path host
     case "$proto" in vless) path=/vless ;; vmess) path=/vmess ;; trojan) path=/trojan ;; ss) path=/ss ;; esac
     host="$(get_host)"
-    ui_page "${2^^} MANAGER › CONNECTION"
+    ui_page "${2^^} › CONNECTION"
     ui_title "WEBSOCKET"
     ui_kv "Address" "$host"
-    ui_kv "Port TLS" "443$(tls_up || echo ' (needs SSL)')"
+    ui_kv "Port TLS" "443$(tls_up || echo ' (no SSL)')"
     ui_kv "Port plain" "80 8080 8880 2052 2082 2086 2095"
     ui_kv "Path" "$path"
     ui_kv "Host/SNI" "$host"
@@ -1316,15 +1294,16 @@ xray_conn_info() {   # proto label
     [[ "$proto" == "vless" ]] && ui_kv "Encryption" "none"
     if [[ "$proto" == vless ]]; then
         ui_sec "XHTTP"
-        ui_row "path ${W}/xhttp${N} on 443 / 80"
+        ui_kv "Path" "/xhttp"
+        ui_kv "Ports" "443 · 80"
         ui_sec "REALITY"
         ui_kv "Address" "$(get_ip):443"
         ui_kv "SNI" "$(reality_get REALITY_SNI)"
         ui_kv "Flow" "xtls-rprx-vision"
-        ui_kv "PublicKey" "$(reality_get REALITY_PUBLIC_KEY)"
         ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"
     fi
     ui_bot
+    [[ "$proto" == vless ]] && ui_copyline "REALITY PUBLIC KEY" "$(reality_get REALITY_PUBLIC_KEY)"
     pause
 }
 
@@ -1373,7 +1352,7 @@ xray_suspend() {     # proto label  (toggle suspend / resume)
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
     if xray_user_exists "${proto}-ws" "${name}@${proto}"; then
-        if eg suspend "$proto" "$name" suspended; then ok "User suspended (connections stop; data kept)."; else err "Failed."; fi
+        if eg suspend "$proto" "$name" suspended; then ok "User suspended."; else err "Failed."; fi
     elif grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null; then
         if eg restore "$proto" "$name"; then ok "User resumed."; else err "Not resumed."; fi
     else
@@ -1383,31 +1362,31 @@ xray_suspend() {     # proto label  (toggle suspend / resume)
 }
 
 xray_traffic() {     # proto label
-    local proto="$1" tag="${1}-ws" raw email up dn tu=0 td=0
-    ui_page "${2^^} MANAGER › TRAFFIC"
+    local proto="$1" tag="${1}-ws" raw email up dn tu=0 td=0 n=0
+    ui_page "${2^^} › TRAFFIC"
     if ! xray_stats_enabled; then
-        warn "Traffic stats are not enabled yet."
-        confirm "Enable now (restarts Xray)?" && xray_enable_stats || { pause; return; }
+        confirm "Enable traffic stats (restarts Xray)?" && xray_enable_stats || { pause; return; }
     fi
     raw="$(eg traffic-json 2>/dev/null)"
-    if [[ -z "$raw" ]]; then err "Could not read stats from Xray (is it running?)."; pause; return; fi
-    ui_thead "#" "User" "Up/Down"
+    if [[ -z "$raw" ]]; then err "Could not read stats from Xray."; pause; return; fi
+    ui_thead "#" "User" ""
     while read -r email; do
         [[ -z "$email" ]] && continue
         up="$(jq -r --arg n "user>>>${email}>>>traffic>>>uplink"   '[.stat[]? | select(.name==$n) | (.value // 0 | tonumber)] | add // 0' <<<"$raw")"
         dn="$(jq -r --arg n "user>>>${email}>>>traffic>>>downlink" '[.stat[]? | select(.name==$n) | (.value // 0 | tonumber)] | add // 0' <<<"$raw")"
-        tu=$((tu+up)); td=$((td+dn))
-        ui_trow "•" "${email%@*}" "" "up $(mb "$up") · down $(mb "$dn")"
+        tu=$((tu+up)); td=$((td+dn)); n=$((n+1))
+        ui_trow "$n" "${email%@*}" "" "up $(mb "$up") · down $(mb "$dn")"
     done < <(jq -r --arg t "$tag" '.inbounds[] | select(.tag==$t) | .settings.clients[].email' "$XRAY_CONF")
-    ui_rule; ui_trow "Σ" "TOTAL" "" "up $(mb "$tu") · down $(mb "$td")"
-    echo
+    ui_sec "TOTAL"
+    ui_kv "Upload" "$(mb "$tu")"; ui_kv "Download" "$(mb "$td")"
+    ui_bot
     confirm "Reset all counters?" && eg traffic-reset && ok "Counters reset."
     pause
 }
 
 xray_export_account() {   # proto label
     local proto="$1" tag="${1}-ws" name id txt f link
-    ui_page "${2^^} MANAGER › EXPORT"
+    ui_page "${2^^} › EXPORT"
     xray_list_inline "$proto"
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
@@ -1416,7 +1395,9 @@ xray_export_account() {   # proto label
     txt="$(xray_account_text "$proto" "$id" "$name")"
     f="$EXPORT_DIR/${proto}-${name}-$(date +%F).txt"
     save_export "$f" "$txt"
-    echo; echo -e "${G}${txt}${N}"; echo; ok "Saved: $f  (root-only)"
+    ui_copyline "SECRET" "$id"
+    print_links "$proto" "$id" "$name"
+    echo; ui_title "EXPORT"; ui_kv "File" "$f"; ui_bot
     if confirm "Show QR code?"; then
         if tls_up; then link="$(make_link "$proto" "$id" "$name" tls)"; else link="$(make_link "$proto" "$id" "$name" none)"; fi
         [[ "$proto" == vless ]] && reality_up && link="$(link_reality "$id" "$name")"
@@ -1427,17 +1408,21 @@ xray_export_account() {   # proto label
 
 xray_export_all() {   # proto label
     local proto="$1" tag="${1}-ws" email name id out="" f n=0
-    ui_page "${2^^} MANAGER › EXPORT ALL"
+    ui_page "${2^^} › EXPORT ALL"
     while read -r email; do
         [[ -z "$email" ]] && continue
         name="${email%@*}"; id="$(xray_get_secret "$tag" "$email")"
         out+="$(xray_account_text "$proto" "$id" "$name")"$'\n'"----------------------------------------"$'\n'
         n=$((n+1))
     done < <(jq -r --arg t "$tag" '.inbounds[] | select(.tag==$t) | .settings.clients[].email' "$XRAY_CONF")
-    [[ $n -eq 0 ]] && { warn "No accounts."; pause; return; }
-    f="$EXPORT_DIR/${proto}-all-$(date +%F-%H%M).txt"
-    save_export "$f" "$out"
-    ok "$n accounts exported: $f  (root-only; contains secrets)"
+    ui_title "EXPORT"
+    ui_kv "Accounts" "$n"
+    if (( n )); then
+        f="$EXPORT_DIR/${proto}-all-$(date +%F-%H%M).txt"
+        save_export "$f" "$out"
+        ui_kv "File" "$f"
+    fi
+    ui_bot
     pause
 }
 
@@ -1465,30 +1450,31 @@ domains_all() {
 
 
 dm_list() {
-    ui_page "Domains"
-    echo -e "  ${Y}Main :${N} ${G}$(get_domain || true)${N}"
+    local d
+    ui_page "DOMAIN & SSL › DOMAINS"
+    ui_title "DOMAINS"
+    ui_kv "Main" "$(get_domain || true)"
     if [[ -s "$APP_DIR/domains" ]]; then
-        while read -r d; do echo -e "  ${Y}Extra:${N} ${G}$d${N}"; done < "$APP_DIR/domains"
-    else
-        echo -e "  ${Y}Extra:${N} (none)"
-    fi
+        while read -r d; do ui_kv "Extra" "$d"; done < "$APP_DIR/domains"
+    else ui_kv "Extra" "none"; fi
+    ui_bot
     pause
 }
 
 dm_add() {
     save_on_change_backup
     local d
-    ui_page "Add extra domain"
-    [[ -z "$(get_domain)" ]] && { err "Set the main domain first (option 1)."; pause; return; }
+    ui_page "DOMAIN & SSL › ADD DOMAIN"
+    [[ -z "$(get_domain)" ]] && { err "Set the main domain first."; pause; return; }
     ui_in "Extra domain" d; d="$(clean_domain "$d")"
     domains_all | grep -qx "$d" && { err "Domain already added."; pause; return; }
     check_domain_dns "$d" || { pause; return; }
     echo "$d" >> "$APP_DIR/domains"
-    info "Requesting certificate for all domains..."
+    info "Requesting certificate..."
     if reissue_all; then ok "Domain added and SSL updated."
     else
-        sed -i "/^${d//./\\.}\$/d" "$APP_DIR/domains"
-        err "Failed. Last log lines:"; tail -6 "$LOG_FILE"
+        sed -i "/^${d//./\\\\.}\$/d" "$APP_DIR/domains"
+        err "Failed."; tail -6 "$LOG_FILE" | ui_block "LOG"
     fi
     pause
 }
@@ -1496,98 +1482,109 @@ dm_add() {
 dm_remove() {
     save_on_change_backup
     local d
-    ui_page "Remove extra domain"
+    ui_page "DOMAIN & SSL › REMOVE DOMAIN"
     [[ -s "$APP_DIR/domains" ]] || { warn "No extra domains."; pause; return; }
-    cat "$APP_DIR/domains" | sed 's/^/  /'; echo
-    ui_in "Domain to remove" d; d="${d,,}"
+    ui_block "EXTRA DOMAINS" < "$APP_DIR/domains"
+    ui_in "Domain" d; d="${d,,}"
     grep -qx "$d" "$APP_DIR/domains" || { err "Not in the list."; pause; return; }
-    confirm "Remove $d from Nginx?" || { pause; return; }
-    sed -i "/^${d//./\\.}\$/d" "$APP_DIR/domains"
+    confirm "Remove $d? (certificate keeps the name until re-issue)" || { pause; return; }
+    sed -i "/^${d//./\\\\.}\$/d" "$APP_DIR/domains"
     write_nginx_conf "$(domains_all | tr '\n' ' ')" >>"$LOG_FILE" 2>&1
     haproxy_apply >>"$LOG_FILE" 2>&1
-    ok "Removed. (The certificate keeps the old name until the next re-issue.)"
+    ok "Removed."
     pause
 }
 
 dm_dns() {
-    local d t a ip
-    ui_page "DNS records"
+    local d t a ip st
+    ui_page "DOMAIN & SSL › DNS RECORDS"
     ui_in "Domain [$(get_domain)]" d; d="${d:-$(get_domain)}"; d="${d,,}"
     valid_domain "$d" || { err "Invalid domain."; pause; return; }
-    ip="$(get_ip)"; echo -e "  ${Y}Server IP:${N} $ip"
-    for t in A AAAA CNAME NS; do
-        echo -e "  ${Y}${t}:${N} $(dig +short "$t" "$d" 2>/dev/null | tr '\n' ' ')"
-    done
+    ip="$(get_ip)"
+    ui_title "DNS · $d"
+    ui_kv "Server IP" "$ip"
+    for t in A AAAA CNAME NS; do ui_kv "$t" "$(dig +short "$t" "$d" 2>/dev/null | tr '\n' ' ' | grep . || echo -)"; done
     a="$(dig +short A "$d" 2>/dev/null | grep -E '^[0-9.]+$' | head -1)"
-    if [[ -z "$a" ]]; then warn "No A record found."
-    elif [[ "$a" == "$ip" ]]; then ok "A record points to this server (DNS only)."
-    elif is_cf_ip "$a"; then warn "Resolves to Cloudflare (orange cloud = proxied)."
-    else warn "A record points to another IP."; fi
+    if [[ -z "$a" ]]; then st="no A record"
+    elif [[ "$a" == "$ip" ]]; then st="points here (DNS only)"
+    elif is_cf_ip "$a"; then st="Cloudflare proxied"
+    else st="points elsewhere"; fi
+    ui_kv "Status" "$st"
+    ui_bot
     pause
 }
 
 dm_verify() {
     local d
-    ui_page "Verify domain -> server"
+    ui_page "DOMAIN & SSL › VERIFY"
     ui_in "Domain [$(get_domain)]" d; d="${d:-$(get_domain)}"; d="${d,,}"
     check_domain_dns "$d"
     pause
 }
 
 dm_install() {
-    ui_page "Install / re-issue SSL"
-    [[ -z "$(get_domain)" ]] && { err "Set the main domain first (option 1)."; pause; return; }
+    ui_page "DOMAIN & SSL › INSTALL SSL"
+    [[ -z "$(get_domain)" ]] && { err "Set the main domain first."; pause; return; }
     check_domain_dns "$(get_domain)" || { pause; return; }
-    info "Requesting certificate (may take a minute)..."
-    if reissue_all; then ok "SSL installed."; else err "Failed. Last log lines:"; tail -6 "$LOG_FILE"; fi
+    info "Requesting certificate..."
+    if reissue_all; then ok "SSL installed."; else err "Failed."; tail -6 "$LOG_FILE" | ui_block "LOG"; fi
     pause
 }
 
 dm_renew() {
-    ui_page "Renew SSL now"
-    if origin_active; then info "Cloudflare Origin certificate: nothing to renew (option 10 shows its expiry)."; pause; return; fi
-    if certbot renew --no-random-sleep-on-renew 2>&1 | tail -12; then systemctl reload nginx 2>/dev/null; fi
+    ui_page "DOMAIN & SSL › RENEW"
+    if origin_active; then ui_title "CERTIFICATE"; ui_kv "Mode" "Origin CA"; ui_kv "Renewal" "not needed"; ui_bot; pause; return; fi
+    certbot renew --no-random-sleep-on-renew 2>&1 | tail -12 | ui_block "CERTBOT"
+    (( PIPESTATUS[0] == 0 )) && systemctl reload nginx 2>/dev/null
     pause
 }
 
 dm_auto() {
-    ui_page "Auto-renew"
-    if origin_active; then info "Origin mode: certbot.timer stays OFF on purpose (it would not touch the Origin certificate)."; pause; return; fi
+    ui_page "DOMAIN & SSL › AUTO-RENEW"
+    if origin_active; then ui_title "AUTO-RENEW"; ui_kv "Mode" "Origin CA"; ui_kv "Timer" "off"; ui_bot; pause; return; fi
     mkdir -p /etc/letsencrypt/renewal-hooks/deploy
     install_cert_hook; pro_install_ssl_hooks
     systemctl enable --now certbot.timer >/dev/null 2>&1
-    echo -e "  ${Y}certbot.timer:${N} $(systemctl is-active certbot.timer 2>/dev/null) / $(systemctl is-enabled certbot.timer 2>/dev/null)"
-    systemctl list-timers certbot.timer --no-pager 2>/dev/null | head -3
-    confirm "Run a renewal dry-run test?" && certbot renew --dry-run 2>&1 | tail -8
+    ui_title "certbot.timer"
+    ui_kv "Active" "$(systemctl is-active certbot.timer 2>/dev/null)"
+    ui_kv "Enabled" "$(systemctl is-enabled certbot.timer 2>/dev/null)"
+    ui_bot
+    confirm "Run a dry-run renewal test?" && certbot renew --dry-run 2>&1 | tail -8 | ui_block "DRY RUN"
     pause
 }
 
 dm_expiry() {
-    local c d end left
-    ui_page "Certificates"
+    local c d end left n=0
+    ui_page "DOMAIN & SSL › CERTIFICATES"
+    ui_title "CERTIFICATES"
     for c in /etc/letsencrypt/live/*/cert.pem; do
         [[ -f "$c" ]] || continue
+        (( n )) && ui_blank; n=$((n+1))
         d="$(basename "$(dirname "$c")")"
         end="$(openssl x509 -enddate -noout -in "$c" | cut -d= -f2)"
         left=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
-        if (( left < 15 )); then echo -e "  ${R}$d${N}  expires $(date -d "$end" +%F)  (${left} days left!)"
-        else echo -e "  ${G}$d${N}  expires $(date -d "$end" +%F)  (${left} days left)"; fi
-        echo -e "    ${Y}names:${N} $(openssl x509 -noout -ext subjectAltName -in "$c" 2>/dev/null | tail -1 | sed 's/DNS://g; s/^ *//')"
+        if (( left < 15 )); then ui_row "${R}▲ $d${N}"; else ui_row "${G}● $d${N}"; fi
+        ui_kv "Expires" "$(date -d "$end" +%F)"
+        ui_kv "Days left" "$left"
+        ui_kv "Names" "$(openssl x509 -noout -ext subjectAltName -in "$c" 2>/dev/null | tail -1 | sed 's/DNS://g; s/^ *//')"
     done
-    [[ -f /etc/letsencrypt/live/$(get_domain)/cert.pem ]] || warn "No certificate found for the main domain."
+    (( n )) || ui_row "${D}none${N}"
+    ui_bot
     pause
 }
 
 dm_https() {
-    local d r
-    ui_page "Check HTTPS"
+    local d r code ver t
+    ui_page "DOMAIN & SSL › CHECK HTTPS"
     ui_in "Domain [$(get_domain)]" d; d="${d:-$(get_domain)}"
     valid_domain "${d,,}" || { err "Invalid domain."; pause; return; }
     r="$(curl -s -o /dev/null --max-time 10 -w '%{http_code} %{ssl_verify_result} %{time_total}s' "https://${d}/" 2>/dev/null)"
-    if [[ -z "$r" || "$r" == 000* ]]; then err "HTTPS connection failed."; else
-        echo -e "  ${Y}HTTP code / TLS verify / time:${N} $r"
-        [[ "$r" == *" 0 "* ]] && ok "HTTPS OK, certificate is valid." || warn "Certificate not verified (code != 0)."
-    fi
+    if [[ -z "$r" || "$r" == 000* ]]; then err "HTTPS connection failed."; pause; return; fi
+    read -r code ver t <<<"$r"
+    ui_title "HTTPS · $d"
+    ui_kv "HTTP code" "$code"; ui_kv "Time" "$t"
+    if [[ "$ver" == 0 ]]; then ui_check ok "certificate valid"; else ui_check fail "certificate not verified"; fi
+    ui_bot
     pause
 }
 
@@ -1615,82 +1612,93 @@ net_rate() {    # iface -> prints "down/s up/s" (1s sample)
 
 mon_overview() {
     local cpu
-    ui_page "System overview"
+    ui_page "MONITOR › OVERVIEW"
     cpu="$(cpu_usage)"
-    echo -e "  ${Y}CPU usage  :${N} ${cpu}%   ($(nproc) cores)"
-    echo -e "  ${Y}Load avg   :${N} $(cut -d' ' -f1-3 /proc/loadavg)"
-    echo -e "  ${Y}RAM        :${N} $(free -m | awk '/^Mem:/{printf "%s / %s MB (%.0f%%)", $3, $2, $3*100/$2}')"
-    echo -e "  ${Y}Swap       :${N} $(free -m | awk '/^Swap:/{ if ($2>0) printf "%s / %s MB", $3, $2; else print "none"}')"
-    echo -e "  ${Y}Disk /     :${N} $(df -h / | awk 'NR==2{printf "%s used of %s (%s)", $3, $2, $5}')"
-    echo -e "  ${Y}Uptime     :${N} $(uptime -p | sed 's/^up //')"
-    echo -e "  ${Y}Public IP  :${N} $(get_ip)"
-    echo -e "  ${Y}Ubuntu     :${N} $(lsb_release -ds 2>/dev/null | tr -d '"')   kernel $(uname -r)"
+    ui_title "SYSTEM"
+    ui_kv "CPU" "${cpu}% ($(nproc) cores)"
+    ui_kv "Load" "$(cut -d' ' -f1-3 /proc/loadavg)"
+    ui_kv "RAM" "$(free -m | awk '/^Mem:/{printf "%s / %s MB (%.0f%%)", $3, $2, $3*100/$2}')"
+    ui_kv "Swap" "$(free -m | awk '/^Swap:/{ if ($2>0) printf "%s / %s MB", $3, $2; else print "none"}')"
+    ui_kv "Disk /" "$(df -h / | awk 'NR==2{printf "%s / %s (%s)", $3, $2, $5}')"
+    ui_kv "Uptime" "$(uptime -p | sed 's/^up //')"
+    ui_kv "IP" "$(get_ip)"
+    ui_kv "OS" "$(lsb_release -ds 2>/dev/null | tr -d '"')"
+    ui_kv "Kernel" "$(uname -r)"
+    ui_bot
     pause
 }
 
 mon_network() {
-    local i; i="$(main_iface)"
-    ui_page "Network traffic"
+    local i rx tx; i="$(main_iface)"
+    ui_page "MONITOR › NETWORK"
     [[ -z "$i" ]] && { err "No default interface."; pause; return; }
     read -r rx tx <<<"$(net_bytes "$i")"
-    echo -e "  ${Y}Interface   :${N} $i"
-    echo -e "  ${Y}Total since boot:${N} down $(mb "$rx")   up $(mb "$tx")"
-    echo -e "  ${Y}Now (1s)    :${N} $(net_rate "$i")"
+    ui_title "TRAFFIC"
+    ui_kv "Interface" "$i"
+    ui_kv "Download" "$(mb "$rx")"
+    ui_kv "Upload" "$(mb "$tx")"
+    ui_kv "Now" "$(net_rate "$i")"
+    ui_bot
     pause
 }
 
 mon_services() {
     local s st
-    ui_page "Running services"
+    ui_page "MONITOR › SERVICES"
+    ui_title "SERVICES"
     for s in xray nginx haproxy ssh eyad-ws-ssh eyad-udpgw eyad-hysteria eyadtech-limiter fail2ban ufw cron certbot.timer; do
         st="$(systemctl is-active "$s" 2>/dev/null)"
-        if [[ "$st" == "active" ]]; then printf "  ${G}%-16s %s${N}\n" "$s" "active"
-        else printf "  ${Y}%-16s %s${N}\n" "$s" "${st:-not installed}"; fi
+        if [[ "$st" == "active" ]]; then ui_check ok "$s"; else ui_check skip "$s · ${st:-not installed}"; fi
     done
+    ui_bot
     pause
 }
 
 mon_connections() {
     local p
-    ui_page "Active connections"
-    echo -e "  ${Y}Total established:${N} $(ss -Htn state established 2>/dev/null | wc -l)"
-    for p in 22 80 443 8080; do
-        echo -e "  ${Y}Port $p:${N} $(ss -Htn state established "( sport = :$p )" 2>/dev/null | wc -l)"
-    done
-    echo -e "\n  ${W}Top client IPs (ports 80/443):${N}"
+    ui_page "MONITOR › CONNECTIONS"
+    ui_title "ESTABLISHED"
+    ui_kv "Total" "$(ss -Htn state established 2>/dev/null | wc -l)"
+    for p in 22 80 443 8080; do ui_kv "Port $p" "$(ss -Htn state established "( sport = :$p )" 2>/dev/null | wc -l)"; done
+    ui_bot
     ss -Htn state established '( sport = :80 or sport = :443 )' 2>/dev/null | awk '{print $4}' \
         | sed -E 's/:[0-9]+$//; s/^\[::ffff:(.*)\]$/\1/; s/[][]//g' | sort | uniq -c | sort -rn | head -8 \
-        | awk '{printf "    %-5s %s\n", $1, $2}'
+        | awk '{printf "%-5s %s\n", $1, $2}' | ui_block "TOP CLIENT IPs · 80/443"
     pause
 }
 
 mon_speed() {
-    local d u
-    ui_page "Network speed test"
-    echo -e "  ${Y}Latency (1.1.1.1):${N} $(ping -c3 -q 1.1.1.1 2>/dev/null | awk -F'/' '/rtt|round-trip/{print $5" ms"}')"
-    info "Download test (10s max)..."
+    local d u lat
+    ui_page "MONITOR › SPEED TEST"
+    info "Testing..."
+    lat="$(ping -c3 -q 1.1.1.1 2>/dev/null | awk -F'/' '/rtt|round-trip/{print $5" ms"}')"
     d="$(curl -s -o /dev/null --max-time 10 -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=100000000' 2>/dev/null)"
-    echo -e "  ${Y}Download:${N} $(awk -v s="${d:-0}" 'BEGIN{printf "%.1f Mbit/s", s*8/1000000}')"
-    info "Upload test (15s max)..."
     u="$(head -c 25000000 /dev/zero | curl -s -o /dev/null --max-time 15 -X POST --data-binary @- -w '%{speed_upload}' 'https://speed.cloudflare.com/__up' 2>/dev/null)"
-    echo -e "  ${Y}Upload  :${N} $(awk -v s="${u:-0}" 'BEGIN{printf "%.1f Mbit/s", s*8/1000000}')"
+    ui_title "SPEED"
+    ui_kv "Latency" "${lat:--}"
+    ui_kv "Download" "$(awk -v s="${d:-0}" 'BEGIN{printf "%.1f Mbit/s", s*8/1000000}')"
+    ui_kv "Upload" "$(awk -v s="${u:-0}" 'BEGIN{printf "%.1f Mbit/s", s*8/1000000}')"
+    ui_bot
     pause
 }
 
 mon_live() {
-    local k i cpu
+    local k i cpu l
     i="$(main_iface)"
     while true; do
-        clear
         cpu="$(cpu_usage)"
-        echo -e "${Y}  EYAD TECH - live monitor  (press any key to exit)${N}\n"
-        echo -e "  ${Y}CPU     :${N} ${cpu}%    ${Y}Load:${N} $(cut -d' ' -f1-3 /proc/loadavg)"
-        echo -e "  ${Y}RAM     :${N} $(free -m | awk '/^Mem:/{printf "%s / %s MB (%.0f%%)", $3, $2, $3*100/$2}')"
-        echo -e "  ${Y}Disk /  :${N} $(df -h / | awk 'NR==2{print $5" used"}')"
-        echo -e "  ${Y}Network :${N} $(net_rate "$i")"
-        echo -e "  ${Y}Conns   :${N} $(ss -Htn state established 2>/dev/null | wc -l) established"
-        echo -e "\n  ${W}Top processes${N}"
-        ps -eo comm,%cpu,%mem --sort=-%cpu 2>/dev/null | head -6 | awk '{printf "    %-18s %5s%% CPU %5s%% MEM\n", $1, $2, $3}'
+        ui_page "MONITOR › LIVE"
+        ui_title "LIVE"
+        ui_kv "CPU" "${cpu}%"
+        ui_kv "Load" "$(cut -d' ' -f1-3 /proc/loadavg)"
+        ui_kv "RAM" "$(free -m | awk '/^Mem:/{printf "%s / %s MB (%.0f%%)", $3, $2, $3*100/$2}')"
+        ui_kv "Disk /" "$(df -h / | awk 'NR==2{print $5" used"}')"
+        ui_kv "Network" "$(net_rate "$i")"
+        ui_kv "Conns" "$(ss -Htn state established 2>/dev/null | wc -l)"
+        ui_sec "TOP PROCESSES"
+        while IFS= read -r l; do ui_raw "$l"; done < <(ps -eo comm,%cpu,%mem --sort=-%cpu 2>/dev/null | sed 1d | head -5 | awk '{printf "%-15s %5s%% %5s%%\n", $1, $2, $3}')
+        ui_sep; ui_row "${D}any key ▸ Back${N}"
+        ui_bot
         read -rsn1 -t 2 k && break
     done
 }
@@ -1709,43 +1717,41 @@ fail_ips() {     # prints "count ip"
 
 sec_status() {
     local pa pr
-    ui_page "Protection status"
+    ui_page "SECURITY › PROTECTION STATUS"
     pa="$(sshd -T 2>/dev/null | awk '/^passwordauthentication /{print $2}')"
     pr="$(sshd -T 2>/dev/null | awk '/^permitrootlogin /{print $2}')"
-    echo -e "  ${Y}UFW firewall      :${N} $(ufw status 2>/dev/null | head -1 | sed 's/Status: //')"
-    echo -e "  ${Y}Fail2Ban          :${N} $(systemctl is-active fail2ban 2>/dev/null)"
-    echo -e "  ${Y}SSH password auth :${N} ${pa:-?}   ${Y}Root login:${N} ${pr:-?}"
-    echo -e "  ${Y}Auto security upd.:${N} $(systemctl is-enabled unattended-upgrades 2>/dev/null || echo not-installed)"
-    echo -e "  ${Y}Failed logins     :${N} $(fail_ips | awk '{s+=$1} END{print s+0}') recent attempts from $(fail_ips | wc -l) IPs"
-    echo -e "  ${Y}Listening ports   :${N} $(ss -Htln | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
-    echo -e "\n  ${C}Note:${N} SSH users connecting through port 80/443 appear as 127.0.0.1 in SSH logs."
+    ui_title "PROTECTION"
+    ui_kv "UFW" "$(ufw status 2>/dev/null | head -1 | sed 's/Status: //')"
+    ui_kv "Fail2Ban" "$(systemctl is-active fail2ban 2>/dev/null)"
+    ui_kv "SSH pass" "${pa:-?}"
+    ui_kv "Root login" "${pr:-?}"
+    ui_kv "Auto updates" "$(systemctl is-enabled unattended-upgrades 2>/dev/null || echo not-installed)"
+    ui_kv "Failed" "$(fail_ips | awk '{s+=$1} END{print s+0}') from $(fail_ips | wc -l) IPs"
+    ui_kv "Ports" "$(ss -Htln | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
+    ui_bot
     pause
 }
 
 sec_failed() {
-    ui_page "Failed login attempts (top IPs)"
-    printf "  ${W}%-8s %s${N}\n" "Count" "IP"
-    fail_ips | head -15 | awk '{printf "  %-8s %s\n", $1, $2}'
-    [[ -z "$(fail_ips | head -1)" ]] && echo -e "  ${G}No failed attempts found.${N}"
+    ui_page "SECURITY › FAILED LOGINS"
+    fail_ips | head -15 | awk '{printf "%-8s %s\n", $1, $2}' | ui_block "COUNT · IP"
     pause
 }
 
 sec_history() {
-    ui_page "SSH login history"
-    last -n 20 -a 2>/dev/null | head -22
-    echo; echo -e "  ${W}Failed (btmp):${N}"; lastb -n 10 2>/dev/null | head -12
+    ui_page "SECURITY › LOGIN HISTORY"
+    last -n 20 -a 2>/dev/null | head -20 | tr -s ' ' | ui_block "LOGINS"
+    lastb -n 10 2>/dev/null | head -10 | tr -s ' ' | ui_block "FAILED"
     pause
 }
 
 sec_suspicious() {
     local th ip
-    ui_page "Suspicious login attempts"
-    ask_num "Flag IPs with at least N failures" 10 1 1000 || { pause; return; }; th="$NUM"
-    fail_ips | awk -v t="$th" '$1>=t {printf "  %-8s %s\n", $1, $2}'
-    echo; echo -e "  ${Y}Invalid users tried:${N}"
-    auth_lines | grep -oE 'Invalid user [^ ]+' | awk '{print $3}' | sort | uniq -c | sort -rn | head -8 | awk '{printf "    %-6s %s\n", $1, $2}'
-    echo
-    ui_in "IP to block with UFW (empty = skip)" ip
+    ui_page "SECURITY › SUSPICIOUS"
+    ask_num "Minimum failures" 10 1 1000 || { pause; return; }; th="$NUM"
+    fail_ips | awk -v t="$th" '$1>=t {printf "%-8s %s\n", $1, $2}' | ui_block "FLAGGED IPs"
+    auth_lines | grep -oE 'Invalid user [^ ]+' | awk '{print $3}' | sort | uniq -c | sort -rn | head -8 | awk '{printf "%-6s %s\n", $1, $2}' | ui_block "INVALID USERS"
+    ui_in "Block IP [skip]" ip
     if [[ -n "$ip" ]]; then
         if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && confirm "Block $ip?"; then ufw deny from "$ip" >>"$LOG_FILE" 2>&1 && ok "Blocked $ip."; else warn "Skipped."; fi
     fi
@@ -1775,16 +1781,13 @@ EOF
 
 sec_updates() {
     local n
-    ui_page "Security updates"
-    info "Checking (apt update)..."
+    ui_page "SECURITY › UPDATES"
+    info "Checking..."
     apt-get update -y >>"$LOG_FILE" 2>&1
     n="$(apt-get -s dist-upgrade 2>/dev/null | grep '^Inst' | grep -ci security)"
-    echo -e "  ${Y}Pending security updates:${N} ${n:-0}"
-    apt-get -s dist-upgrade 2>/dev/null | grep '^Inst' | grep -i security | awk '{print "    "$2}' | head -15
-    echo
+    apt-get -s dist-upgrade 2>/dev/null | grep '^Inst' | grep -i security | awk '{print $2}' | head -15 | ui_block "PENDING SECURITY UPDATES: ${n:-0}"
     if [[ "${n:-0}" -gt 0 ]] && confirm "Install security updates now?"; then
-        ensure_pkg unattended-upgrades unattended-upgrade && unattended-upgrade -v 2>&1 | tail -5
-        ok "Done. Reboot may be required (check /var/run/reboot-required)."
+        ensure_pkg unattended-upgrades unattended-upgrade && unattended-upgrade -v 2>&1 | tail -5 | ui_block "UPGRADE"
     fi
     if confirm "Enable automatic daily security updates?"; then
         ensure_pkg unattended-upgrades unattended-upgrade
@@ -1796,20 +1799,24 @@ sec_updates() {
 }
 
 sec_ports() {
-    ui_page "Open (listening) ports"
-    ss -tulpn 2>/dev/null | awk 'NR==1{printf "  %-5s %-24s %s\n", "Proto","Local address","Process"} NR>1{printf "  %-5s %-24s %s\n", $1, $5, $7}' | head -30
+    ui_page "OPEN PORTS"
+    ss -tulpn 2>/dev/null | awk 'NR>1{p=$7; sub(/^users:\(\("/,"",p); sub(/".*/,"",p); n=split($5,a,":"); printf "%-4s %-6s %s\n", $1, a[n], p}' \
+        | sort -u -k2,2n | head -30 | ui_block "PROTO · PORT · PROCESS"
     pause
 }
 
 sec_users() {
     local c u
     while true; do
-        ui_page "Users & permissions"
+        ui_page "SECURITY › USERS"
         ui_thead "UID" "User" "State"
-        awk -F: '$3==0 || ($3>=1000 && $1!="nobody"){print $1, $3}' /etc/passwd | while read -r u id; do
-            ui_trow "$id" "$u" "$(passwd -S "$u" 2>/dev/null | awk '{print ($2=="L")?"locked":"open"}')" "$(id -nG "$u" | tr ' ' ',')"
-        done
-        echo; ui_opts "1:Lock user" "2:Unlock user" "3:Add to sudo" "4:Remove from sudo"
+        awk -F: '$3==0 || ($3>=1000 && $1!="nobody"){print $1, $3}' /etc/passwd | {
+            while read -r u id; do
+                ui_trow "$id" "$u" "$(passwd -S "$u" 2>/dev/null | awk '{print ($2=="L")?"locked":"open"}')" "$(id -nG "$u" | tr ' ' ',')"
+            done
+            ui_tend
+        }
+        ui_opts "1:Lock user" "2:Unlock user" "3:Add to sudo" "4:Remove from sudo"
         ui_select c
         case "$c" in
             1|2|3|4)
@@ -1818,7 +1825,7 @@ sec_users() {
                 case "$c" in
                     1) confirm "Lock $u?" && usermod -L "$u" && pkill -KILL -u "$u" 2>/dev/null && ok "Locked." ;;
                     2) usermod -U "$u" && ok "Unlocked." ;;
-                    3) confirm "Give $u full sudo (admin) rights?" && usermod -aG sudo "$u" && ok "Added to sudo." ;;
+                    3) confirm "Give $u full sudo rights?" && usermod -aG sudo "$u" && ok "Added to sudo." ;;
                     4) if [[ "$(getent group sudo | cut -d: -f4 | tr ',' '\n' | grep -vc "^$u\$")" -lt 1 ]]; then err "Refused: $u is the only sudo user."
                        else confirm "Remove $u from sudo?" && gpasswd -d "$u" sudo >/dev/null && ok "Removed."; fi ;;
                 esac; pause ;;
@@ -1884,29 +1891,31 @@ create_backup() {    # create_backup [full|db] [passphrase]  -> BACKUP_LAST
 backup_list() {   # fills BK array and prints it
     mapfile -t BK < <(ls -1t "$BACKUP_DIR"/eyad-* 2>/dev/null)
     local i f
-    if [[ ${#BK[@]} -eq 0 ]]; then echo -e "  ${Y}(no backups yet)${N}"; return 1; fi
+    ui_thead "#" "Backup" ""
     for i in "${!BK[@]}"; do
         f="${BK[$i]}"
         ui_trow "$((i+1))" "$(basename "$f")" "" "$(du -h "$f" | cut -f1) · $(date -r "$f" '+%F %H:%M')"
     done
+    ui_tend
+    (( ${#BK[@]} ))
 }
 
 backup_pick() {   # -> PICKED file
     backup_list || return 1
-    echo; ui_in "Backup number" n
+    ui_in "Backup number" n
     [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#BK[@]} )) || { err "Invalid number."; return 1; }
     PICKED="${BK[$((n-1))]}"
 }
 
 backup_create_ui() {
     local mode="$1" pw="" pw2
-    ui_page "Create backup ($mode)"
-    echo -e "  ${Y}Contains secrets (UUIDs, password hashes, SSL keys).${N}"
-    if confirm "Encrypt with a passphrase (recommended)?"; then
-        read -rsp "  Passphrase : " pw; echo; read -rsp "  Repeat     : " pw2; echo
+    ui_page "BACKUP › CREATE (${mode})"
+    ui_title "BACKUP"; ui_kv "Scope" "$mode"; ui_kv "Contains" "secrets and keys"; ui_bot
+    if confirm "Encrypt with a passphrase?"; then
+        ui_secret "Passphrase" pw; ui_secret "Repeat" pw2
         [[ "$pw" == "$pw2" && -n "$pw" ]] || { err "Passphrases differ / empty."; pause; return; }
     fi
-    if create_backup "$mode" "$pw"; then ok "Backup created: $BACKUP_LAST"; else err "Backup failed."; fi
+    if create_backup "$mode" "$pw"; then ok "Backup created."; ui_copyline "FILE" "$BACKUP_LAST"; else err "Backup failed."; fi
     pause
 }
 
@@ -1918,19 +1927,18 @@ backup_restore() {
     f="$PICKED"; plain="$f"
     st="$(mktemp -d)"
     if [[ "$f" == *.enc ]]; then
-        if [[ -n "${EYAD_RESTORE_PASS:-}" ]]; then pw="$EYAD_RESTORE_PASS"; else read -rsp "  Passphrase : " pw; echo; fi
+        if [[ -n "${EYAD_RESTORE_PASS:-}" ]]; then pw="$EYAD_RESTORE_PASS"; else ui_secret "Passphrase" pw; fi
         plain="$st/dec.tar.gz"
         printf '%s' "$pw" | openssl enc -d -aes-256-cbc -pbkdf2 -in "$f" -out "$plain" -pass stdin 2>/dev/null \
             || { err "Wrong passphrase / corrupt file."; rm -rf "$st"; pause; return; }
     fi
     mkdir -p "$st/x"
     tar -xzf "$plain" -C "$st/x" 2>/dev/null || { err "Cannot read archive."; rm -rf "$st"; pause; return; }
-    echo -e "  ${Y}Archive contains:${N} $(ls "$st/x" | tr '\n' ' ')"
+    ui_title "ARCHIVE"; ui_kv "Contains" "$(ls "$st/x" | tr '\n' ' ')"; ui_bot
     ui_opts "1:Everything" "2:Xray + database only" "3:SSH accounts only"
     if [[ -n "${EYAD_RESTORE_SCOPE:-}" ]]; then scope="$EYAD_RESTORE_SCOPE"; else ui_select scope; fi
     [[ "$scope" =~ ^[123]$ ]] || { warn "Cancelled."; rm -rf "$st"; pause; return; }
-    warn "This overwrites current settings. A safety backup of the current state is made first."
-    [[ -n "${EYAD_RESTORE_YES:-}" ]] || confirm "Continue with restore?" || { warn "Cancelled."; rm -rf "$st"; pause; return; }
+    [[ -n "${EYAD_RESTORE_YES:-}" ]] || confirm "Overwrite current settings with this backup?" || { warn "Cancelled."; rm -rf "$st"; pause; return; }
     create_backup full "${EYAD_RESTORE_PASS:-}" >/dev/null 2>&1 && info "Safety backup: $BACKUP_LAST"
     local vps_local; vps_local="$(vps_keep_local)"
 
@@ -2004,18 +2012,17 @@ PYEOF
 }
 
 backup_download() {
-    local port tok
-    ui_page "Download a backup"
+    local port tok q
+    ui_page "BACKUP › DOWNLOAD"
     backup_pick || { pause; return; }
-    echo; echo -e "  ${Y}Safest (from your PC/Termux):${N}"
-    echo -e "  ${G}scp root@$(get_ip):$PICKED .${N}\n"
-    if confirm "Create a one-time download link (5 min, plain HTTP)?"; then
-        [[ "$PICKED" == *.enc ]] || warn "This backup is NOT encrypted and HTTP is not encrypted either!"
-        confirm "Open a temporary port for the download?" || { pause; return; }
+    ui_copyline "SCP" "scp root@$(get_ip):$PICKED ."
+    echo
+    q="Open a one-time plain HTTP link (5 min)?"
+    [[ "$PICKED" == *.enc ]] || q="Backup is NOT encrypted. Open a plain HTTP link anyway (5 min)?"
+    if confirm "$q"; then
         port=$((RANDOM % 40000 + 20000)); tok="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
         ufw allow "${port}/tcp" >/dev/null 2>&1
-        echo -e "\n  ${G}http://$(get_ip):${port}/${tok}${N}"
-        echo -e "  ${Y}Open it now. The link dies after one download or 5 minutes.${N}"
+        ui_copyline "ONE-TIME LINK" "http://$(get_ip):${port}/${tok}"
         serve_once "$PICKED" "$port" "$tok" 300
         ufw --force delete allow "${port}/tcp" >/dev/null 2>&1
         ok "Link closed."
@@ -2025,15 +2032,18 @@ backup_download() {
 
 backup_schedule() {
     local c k
-    ui_page "Schedule backups"
-    echo -e "  ${Y}Current:${N} $(cat /etc/cron.d/eyadtech-backup 2>/dev/null | awk '!/^#/ && NF{print $1,$2,$3,$4,$5}' || true)   ${Y}Keep:${N} $(backup_keep)"
-    ui_opts "1:Daily 03:00" "2:Weekly (Sunday 03:00)" "3:Off" "4:Set copies to keep"
+    ui_page "BACKUP › SCHEDULE"
+    ui_title "SCHEDULE"
+    ui_kv "Cron" "$(awk '!/^#/ && NF{print $1,$2,$3,$4,$5}' /etc/cron.d/eyadtech-backup 2>/dev/null | grep . || echo off)"
+    ui_kv "Keep" "$(backup_keep)"
+    ui_bot
+    ui_opts "1:Daily 03:00 (unencrypted)" "2:Weekly Sun 03:00 (unencrypted)" "3:Off" "4:Copies to keep"
     ui_select c
     case "$c" in
-        1) echo '0 3 * * * root /usr/local/bin/menu --backup >/dev/null 2>&1' > /etc/cron.d/eyadtech-backup; ok "Daily backup enabled (unencrypted, root-only folder)." ;;
+        1) echo '0 3 * * * root /usr/local/bin/menu --backup >/dev/null 2>&1' > /etc/cron.d/eyadtech-backup; ok "Daily backup enabled." ;;
         2) echo '0 3 * * 0 root /usr/local/bin/menu --backup >/dev/null 2>&1' > /etc/cron.d/eyadtech-backup; ok "Weekly backup enabled." ;;
         3) rm -f /etc/cron.d/eyadtech-backup; ok "Scheduled backups off." ;;
-        4) ask_num "Copies to keep" 7 1 100 || { pause; return; }; k="$NUM"
+        4) ask_num "Copies" 7 1 100 || { pause; return; }; k="$NUM"
            mkdir -p "$APP_DIR"; echo "KEEP=$k" > "$APP_DIR/backup.conf"; backup_prune; ok "Keeping the newest $k backups." ;;
         menu) return ;;
         *) warn "Invalid option" ;;
@@ -2043,9 +2053,9 @@ backup_schedule() {
 
 backup_manage() {
     local c
-    ui_page "Manage old backups"
+    ui_page "BACKUP › MANAGE"
     backup_list || { pause; return; }
-    echo; ui_opts "1:Delete one" "2:Delete all older than the newest $(backup_keep)"
+    ui_opts "1:Delete one" "2:Keep only the newest $(backup_keep)"
     ui_select c
     [[ "$c" == menu ]] && return
     case "$c" in
@@ -2068,56 +2078,60 @@ protected_port() {
 
 fw_open() {
     local p pr
-    ui_page "Open a port"
-    ui_in "Port (1-65535)" p; valid_port "$p" || { err "Invalid port."; pause; return; }
+    ui_page "FIREWALL › OPEN PORT"
+    ui_in "Port" p; valid_port "$p" || { err "Invalid port."; pause; return; }
     ui_in "Protocol tcp/udp/both [tcp]" pr; pr="${pr:-tcp}"
-    case "$pr" in tcp|udp) ufw allow "$p/$pr" ;; both) ufw allow "$p" ;; *) err "Invalid protocol."; pause; return ;; esac | sed 's/^/  /'
+    case "$pr" in
+        tcp|udp) ufw allow "$p/$pr" 2>&1 | ui_block "RESULT" ;;
+        both) ufw allow "$p" 2>&1 | ui_block "RESULT" ;;
+        *) err "Invalid protocol." ;;
+    esac
     pause
 }
 
 fw_close() {
-    local p pr conf
-    ui_page "Close a port"
+    local p conf
+    ui_page "FIREWALL › CLOSE PORT"
     ui_in "Port" p; valid_port "$p" || { err "Invalid port."; pause; return; }
     if protected_port "$p"; then
-        warn "Port $p is used by SSH / web / VPN. Closing it can lock you out or break users."
-        ui_in "Type the port number again to confirm" conf; [[ "$conf" == "$p" ]] || { warn "Cancelled."; pause; return; }
+        warn "Port $p is in use by SSH / web / VPN: closing it can lock you out."
+        ui_in "Type $p to confirm" conf; [[ "$conf" == "$p" ]] || { warn "Cancelled."; pause; return; }
     fi
     confirm "Remove allow rules for port $p?" || { pause; return; }
-    ufw --force delete allow "$p/tcp" 2>&1 | sed 's/^/  /'; ufw --force delete allow "$p/udp" 2>&1 | sed 's/^/  /'; ufw --force delete allow "$p" 2>&1 | sed 's/^/  /'
+    { ufw --force delete allow "$p/tcp"; ufw --force delete allow "$p/udp"; ufw --force delete allow "$p"; } 2>&1 | ui_block "RESULT"
     pause
 }
 
 fw_ip() {   # allow|deny
     local ip p
-    ui_page "${1^} an IP"
+    ui_page "FIREWALL › ${1^^} IP"
     ui_in "IP or CIDR" ip; valid_ip "$ip" || { err "Invalid IP."; pause; return; }
-    ui_in "Port (empty = all ports)" p
+    ui_in "Port [all]" p
     [[ -z "$p" ]] || valid_port "$p" || { err "Invalid port."; pause; return; }
     if [[ "$1" == "deny" && "$ip" == "${SSH_CLIENT%% *}" ]]; then err "That is your own current IP - refused."; pause; return; fi
-    if [[ -n "$p" ]]; then ufw "$1" from "$ip" to any port "$p"; else ufw "$1" from "$ip"; fi | sed 's/^/  /'
+    if [[ -n "$p" ]]; then ufw "$1" from "$ip" to any port "$p"; else ufw "$1" from "$ip"; fi 2>&1 | ui_block "RESULT"
     pause
 }
 
 fw_delete() {
     local n
-    ui_page "Delete a rule"
-    ufw status numbered | sed 's/^/  /'; echo
+    ui_page "FIREWALL › DELETE RULE"
+    ufw status numbered 2>&1 | ui_block "RULES"
     ui_in "Rule number" n; [[ "$n" =~ ^[0-9]+$ ]] || { err "Invalid number."; pause; return; }
-    ufw status numbered | grep -E "^\[ *$n\]" | sed 's/^/  Rule: /'
-    confirm "Delete rule $n?" && ufw --force delete "$n" | sed 's/^/  /'
+    ufw status numbered | grep -E "^\[ *$n\]" | ui_block "SELECTED"
+    confirm "Delete rule $n?" && ufw --force delete "$n" 2>&1 | ui_block "RESULT"
     pause
 }
 
 fw_toggle() {
     local sp
-    ui_page "Enable / Disable firewall"
-    echo -e "  ${Y}Status:${N} $(ufw status | head -1)"
+    ui_page "FIREWALL › ENABLE / DISABLE"
+    ufw status 2>&1 | head -1 | ui_block "FIREWALL"
     if ufw status | grep -q inactive; then
         sp="$(awk '/^Port /{print $2; exit}' /etc/ssh/sshd_config)"; sp="${sp:-22}"
-        confirm "Enable UFW (SSH port $sp, 80, 443 stay open)?" && { ufw allow "${sp}/tcp" >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw --force enable | sed 's/^/  /'; }
+        confirm "Enable UFW (ports $sp, 80, 443 stay open)?" && { ufw allow "${sp}/tcp" >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw --force enable 2>&1 | ui_block "RESULT"; }
     else
-        confirm "DISABLE the firewall (all ports become reachable)?" && ufw disable | sed 's/^/  /'
+        confirm "DISABLE the firewall (all ports become reachable)?" && ufw disable 2>&1 | ui_block "RESULT"
     fi
     pause
 }
@@ -2128,37 +2142,40 @@ log_lines() { ask_num "Lines to show" 40 5 500 || return 1; LINES_N="$NUM"; }
 
 logs_search() {
     local q src
-    ui_page "Search logs"
-    ui_in "Text to search" q; [[ -n "$q" ]] || { pause; return; }
+    ui_page "LOGS › SEARCH"
+    ui_in "Text" q; [[ -n "$q" ]] || { pause; return; }
     ui_opts "1:System" "2:SSH" "3:Xray" "4:Nginx error log"
     ui_select src
     [[ "$src" == menu ]] && return
-    echo
     case "$src" in
-        1) journalctl --no-pager -n 5000 -o short 2>/dev/null | grep -iF -- "$q" | tail -40 ;;
-        2) journalctl -u ssh -u sshd --no-pager -n 5000 -o short 2>/dev/null | grep -iF -- "$q" | tail -40 ;;
-        3) journalctl -u xray --no-pager -n 5000 -o short 2>/dev/null | grep -iF -- "$q" | tail -40 ;;
-        4) grep -iF -- "$q" /var/log/nginx/error.log 2>/dev/null | tail -40 ;;
-        *) warn "Invalid option" ;;
-    esac | cut -c1-160 | sed 's/^/  /'
+        1) journalctl --no-pager -n 5000 -o short 2>/dev/null ;;
+        2) journalctl -u ssh -u sshd --no-pager -n 5000 -o short 2>/dev/null ;;
+        3) journalctl -u xray --no-pager -n 5000 -o short 2>/dev/null ;;
+        4) cat /var/log/nginx/error.log 2>/dev/null ;;
+        *) warn "Invalid option"; pause; return ;;
+    esac | grep -iF -- "$q" | tail -40 | cut -c1-160 | ui_block "MATCHES"
     pause
 }
 
 logs_live() {
-    local src
-    ui_page "Live logs  (Ctrl+C to stop)"
+    local src l
+    ui_page "LOGS › LIVE (Ctrl+C to stop)"
     ui_opts "1:System" "2:SSH" "3:Xray" "4:Nginx"
     ui_select src
     [[ "$src" == menu ]] && return
-    trap '' INT
+    local -a cmd
     case "$src" in
-        1) ( trap - INT; exec journalctl -f -n 20 --no-pager ) ;;
-        2) ( trap - INT; exec journalctl -f -n 20 --no-pager -u ssh -u sshd ) ;;
-        3) ( trap - INT; exec journalctl -f -n 20 --no-pager -u xray ) ;;
-        4) ( trap - INT; exec tail -n 20 -F /var/log/nginx/error.log /var/log/nginx/access.log ) ;;
-        *) warn "Invalid option" ;;
+        1) cmd=(journalctl -f -n 20 --no-pager) ;;
+        2) cmd=(journalctl -f -n 20 --no-pager -u ssh -u sshd) ;;
+        3) cmd=(journalctl -f -n 20 --no-pager -u xray) ;;
+        4) cmd=(tail -q -n 20 -F /var/log/nginx/error.log /var/log/nginx/access.log) ;;
+        *) warn "Invalid option"; pause; return ;;
     esac
+    ui_title "LIVE LOG"
+    trap '' INT
+    ( trap - INT; "${cmd[@]}" | while IFS= read -r l; do ui_raw "$l"; done )
     trap - INT
+    echo; ui_bot
     pause
 }
 
@@ -2186,43 +2203,47 @@ tools_restart() {
 }
 
 tools_update() {
-    ui_page "Update Ubuntu packages"
+    ui_page "SECURITY › UPDATE PACKAGES"
     info "apt update..."; apt-get update -y >>"$LOG_FILE" 2>&1
-    echo -e "  ${Y}Upgradable:${N} $(apt list --upgradable 2>/dev/null | grep -vc '^Listing')"
+    ui_title "PACKAGES"; ui_kv "Upgradable" "$(apt list --upgradable 2>/dev/null | grep -vc '^Listing')"; ui_bot
     confirm "Run apt upgrade now?" || { pause; return; }
-    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get upgrade -y -o Dpkg::Options::="--force-confold" 2>&1 | tail -5 | sed 's/^/  /'
+    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get upgrade -y -o Dpkg::Options::="--force-confold" 2>&1 | tail -5 | ui_block "RESULT"
     [[ -f /var/run/reboot-required ]] && warn "Reboot recommended."
     pause
 }
 
 tools_health() {
-    local s v bad=0 d m
-    ui_page "Server health check"
+    local s bad=0 d m
+    ui_page "HEALTH › SERVER"
+    ui_title "HEALTH CHECK"
     for s in $SVC_LIST; do
-        if systemctl is-active --quiet "$s" 2>/dev/null; then echo -e "  ${G}[OK]${N}   service $s"
-        else echo -e "  ${R}[FAIL]${N} service $s"; bad=$((bad+1)); fi
+        if systemctl is-active --quiet "$s" 2>/dev/null; then ui_check ok "service $s"; else ui_check fail "service $s"; bad=$((bad+1)); fi
     done
-    xray run -test -c "$XRAY_CONF" >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   xray config valid" || { echo -e "  ${R}[FAIL]${N} xray config invalid"; bad=$((bad+1)); }
-    nginx -t >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   nginx config valid" || { echo -e "  ${R}[FAIL]${N} nginx config invalid"; bad=$((bad+1)); }
+    if xray run -test -c "$XRAY_CONF" >/dev/null 2>&1; then ui_check ok "xray config"; else ui_check fail "xray config"; bad=$((bad+1)); fi
+    if nginx -t >/dev/null 2>&1; then ui_check ok "nginx config"; else ui_check fail "nginx config"; bad=$((bad+1)); fi
     for s in 22 80 443; do
-        if ss -Htln "( sport = :$s )" | grep -q .; then echo -e "  ${G}[OK]${N}   port $s listening"; else echo -e "  ${R}[FAIL]${N} port $s not listening"; bad=$((bad+1)); fi
+        if ss -Htln "( sport = :$s )" | grep -q .; then ui_check ok "port $s"; else ui_check fail "port $s not listening"; bad=$((bad+1)); fi
     done
     d="$(df / | awk 'NR==2{gsub("%","",$5); print $5}')"; m="$(free | awk '/^Mem:/{printf "%.0f", $3*100/$2}')"
-    (( d > 90 )) && { echo -e "  ${R}[WARN]${N} disk ${d}% full"; bad=$((bad+1)); } || echo -e "  ${G}[OK]${N}   disk ${d}%"
-    (( m > 90 )) && { echo -e "  ${R}[WARN]${N} RAM ${m}%"; bad=$((bad+1)); } || echo -e "  ${G}[OK]${N}   RAM ${m}%"
-    has_tls && echo -e "  ${G}[OK]${N}   SSL certificate present" || echo -e "  ${Y}[--]${N}   no SSL certificate"
-    echo; [[ $bad -eq 0 ]] && ok "All checks passed." || warn "$bad problem(s) found."
+    if (( d > 90 )); then ui_check warn "disk ${d}%"; bad=$((bad+1)); else ui_check ok "disk ${d}%"; fi
+    if (( m > 90 )); then ui_check warn "RAM ${m}%"; bad=$((bad+1)); else ui_check ok "RAM ${m}%"; fi
+    if has_tls; then ui_check ok "SSL certificate"; else ui_check skip "no SSL certificate"; fi
+    ui_sec "RESULT"
+    if (( bad == 0 )); then ui_check ok "all checks passed"; else ui_check fail "$bad problem(s)"; fi
+    ui_bot
     pause
 }
 
 tools_ports() {
-    local p
-    ui_page "Check a port"
+    local p hit
+    ui_page "HEALTH › CHECK PORT"
     ui_in "Port" p; valid_port "$p" || { err "Invalid port."; pause; return; }
-    echo -e "  ${Y}Listening:${N}"; ss -tulpn 2>/dev/null | grep -E ":$p\b" | awk '{print "    "$1, $5, $7}'
-    [[ -z "$(ss -tulpn 2>/dev/null | grep -E ":$p\b")" ]] && echo "    nothing listens on $p"
-    echo -e "  ${Y}Firewall :${N} $(ufw status 2>/dev/null | grep -E "^$p(/| )" | head -2 | tr '\n' ' ')"
-    timeout 3 bash -c "</dev/tcp/127.0.0.1/$p" 2>/dev/null && ok "Local connection OK." || warn "Local connection failed."
+    hit="$(ss -tulpn 2>/dev/null | grep -E ":$p\b" | awk '{print $1, $5, $7}')"
+    ui_title "PORT $p"
+    if [[ -n "$hit" ]]; then while IFS= read -r l; do ui_raw "$l"; done <<<"$hit"; else ui_row "${D}nothing listens${N}"; fi
+    ui_kv "Firewall" "$(ufw status 2>/dev/null | grep -E "^$p(/| )" | head -2 | tr -s ' \n' ' ' | grep . || echo 'no rule')"
+    if timeout 3 bash -c "</dev/tcp/127.0.0.1/$p" 2>/dev/null; then ui_check ok "local connect"; else ui_check fail "local connect"; fi
+    ui_bot
     pause
 }
 
@@ -2235,44 +2256,48 @@ tools_dns() {
 }
 
 tools_ssl() {
-    local d
-    ui_page "Check SSL"
+    local d out
+    ui_page "HEALTH › CHECK SSL"
     d="$(get_domain)"; [[ -z "$d" ]] && { err "No main domain set."; pause; return; }
-    echo | timeout 8 openssl s_client -servername "$d" -connect "${d}:443" 2>/dev/null | openssl x509 -noout -subject -issuer -dates 2>/dev/null | sed 's/^/  /' \
-        || err "TLS handshake failed."
+    out="$(echo | timeout 8 openssl s_client -servername "$d" -connect "${d}:443" 2>/dev/null | openssl x509 -noout -subject -issuer -dates 2>/dev/null)"
+    if [[ -n "$out" ]]; then ui_block "CERTIFICATE · $d" <<<"$out"; else err "TLS handshake failed."; fi
     pause
 }
 
 tools_clean() {
-    ui_page "Clean temporary files"
-    echo -e "  Will: apt clean, remove unused packages, vacuum journal to 7 days,"
-    echo -e "        delete /tmp files older than 7 days, remove old rotated logs."
-    echo -e "  ${Y}Disk before:${N} $(df -h / | awk 'NR==2{print $3" used"}')"
+    local before
+    ui_page "CLEAN TEMPORARY FILES"
+    before="$(df -h / | awk 'NR==2{print $3}')"
+    ui_title "SCOPE"; ui_kv "Packages" "apt cache, unused"; ui_kv "Journal" "older than 7 days"; ui_kv "/tmp" "older than 7 days"; ui_kv "Old logs" "older than 14 days"; ui_bot
     confirm "Proceed?" || { pause; return; }
     apt-get clean >/dev/null 2>&1; apt-get autoremove -y >/dev/null 2>&1
     journalctl --vacuum-time=7d >/dev/null 2>&1
     find /tmp -xdev -type f -mtime +7 -delete 2>/dev/null
     find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' \) -mtime +14 -delete 2>/dev/null
-    echo -e "  ${Y}Disk after :${N} $(df -h / | awk 'NR==2{print $3" used"}')"; ok "Cleaned."
+    ui_title "DISK"; ui_kv "Before" "$before"; ui_kv "After" "$(df -h / | awk 'NR==2{print $3}')"; ui_bot
+    ok "Cleaned."
     pause
 }
 
 tools_services() {
     local s a
-    ui_page "Manage system services"
-    for s in $SVC_LIST ufw cron certbot.timer; do printf "  %-16s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
-    echo; ui_in "Service name (empty = back)" s; [[ -z "$s" ]] && return
+    ui_page "SYSTEM SERVICES"
+    ui_title "SERVICES"
+    for s in $SVC_LIST ufw cron certbot.timer; do ui_kv "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
+    ui_bot
+    ui_in "Service name [back]" s; [[ -z "$s" || "$s" == 0 || "$s" == menu ]] && return
     [[ "$s" =~ ^[A-Za-z0-9@._-]+$ ]] || { err "Invalid name."; pause; return; }
     systemctl cat "$s" >/dev/null 2>&1 || { err "Unknown service."; pause; return; }
-    ui_opts "1:start" "2:stop" "3:restart" "4:enable" "5:disable" "6:status"
-    ui_in "Action" a
+    ui_opts "1:Start" "2:Stop" "3:Restart" "4:Enable" "5:Disable" "6:Status"
+    ui_select a
     case "$a" in
         1) systemctl start "$s" && ok "started" ;;
         2) confirm "Stop $s?" && systemctl stop "$s" && ok "stopped" ;;
         3) systemctl restart "$s" && ok "restarted" ;;
         4) systemctl enable "$s" >/dev/null 2>&1 && ok "enabled" ;;
         5) confirm "Disable $s?" && systemctl disable "$s" >/dev/null 2>&1 && ok "disabled" ;;
-        6) systemctl status "$s" --no-pager -n 8 2>&1 | cut -c1-150 | sed 's/^/  /' ;;
+        6) systemctl status "$s" --no-pager -n 8 2>&1 | cut -c1-150 | ui_block "$s" ;;
+        menu) return ;;
         *) warn "Invalid option" ;;
     esac
     pause
@@ -2280,7 +2305,8 @@ tools_services() {
 
 tools_report() {
     local f s
-    ui_page "Server report"
+    ui_page "SERVER REPORT"
+    load_server_info
     mkdir -p /root/eyad-reports; f="/root/eyad-reports/report-$(date +%F-%H%M).txt"
     {
         echo "EYAD TECH - server report - $(date)"
@@ -2297,8 +2323,8 @@ tools_report() {
         echo; echo "Failed login attempts (top 5 IPs):"; fail_ips | head -5 | awk '{print "  "$1" "$2}'
     } > "$f"
     chmod 600 "$f"
-    ok "Report saved: $f"
-    confirm "Show it now?" && sed 's/^/  /' "$f"
+    ui_title "REPORT"; ui_kv "File" "$f"; ui_bot
+    confirm "Show it now?" && ui_block "REPORT" < "$f"
     pause
 }
 
@@ -2350,11 +2376,6 @@ msg_user_remove() {   # called when an SSH user is deleted
     msg_apply_banner >/dev/null 2>&1
 }
 
-msg_frame() {   # preview of a message file
-    echo -e "  ${BD}╭──────────── Server Message ────────────${N}"
-    sed 's/^/  │ /' "$1"
-    echo -e "  ${BD}╰────────────────────────────────────────${N}"
-}
 
 
 msg_set_user() {
@@ -2363,7 +2384,7 @@ msg_set_user() {
     ssh_list_inline
     ui_in "Username" u
     if ! { valid_name "$u" && ssh_is_managed "$u"; }; then err "User not found or protected."; pause; return; fi
-    ui_opts "1:Set / edit message" "2:Remove message" "3:Turn on" "4:Turn off (no message for this user)"
+    ui_opts "1:Set / edit message" "2:Remove message" "3:Turn on" "4:Turn off"
     ui_select c
     touch "$MSG_DIR/users.db"
     case "$c" in
@@ -2387,29 +2408,20 @@ msg_set_user() {
 
 msg_test() {
     local sp out u="eyad-msg-test"
-    ui_page "Test: what an SSH client receives"
+    ui_page "SERVER MESSAGE › TEST"
     command -v ssh >/dev/null 2>&1 || { err "ssh client not installed."; pause; return; }
     sp="$(awk '/^Port /{print $2; exit}' /etc/ssh/sshd_config)"; sp="${sp:-22}"
-    echo -e "  ${Y}Connecting to 127.0.0.1:$sp as '$u' (auth will fail on purpose)...${N}\n"
     out="$(ssh -o PreferredAuthentications=none -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                -o ConnectTimeout=6 -p "$sp" "${u}@127.0.0.1" true 2>&1 | grep -v -E '^Warning: Permanently|Permission denied|^$' )"
-    if [[ -n "$out" ]]; then
-        echo -e "  ${BD}╭──────────── received banner ───────────${N}"; sed 's/^/  │ /' <<<"$out"
-        echo -e "  ${BD}╰────────────────────────────────────────${N}"; ok "The server sends this message."
-    else
-        warn "No banner received. Is the global message enabled?"
-    fi
-    echo; echo -e "  ${C}Real test:${N} connect with HTTP Custom - the text appears in its log/Server Message."
+    if [[ -n "$out" ]]; then ui_block "RECEIVED BANNER" <<<"$out"; else warn "No banner received."; fi
     pause
 }
 
 msg_proto_note() {
-    local p
-    ui_page "Notes for VMess / VLESS / Trojan / Shadowsocks"
-    echo -e "  ${Y}These protocols cannot push a message to the app.${N}"
-    echo -e "  The note is added to every exported account file / QR page instead.\n"
+    local p c
+    ui_page "SERVER MESSAGE › PROTOCOL NOTES"
     ui_opts "1:VMess" "2:VLESS" "3:Trojan" "4:Shadowsocks"
-    ui_in "Protocol" p
+    ui_select p
     case "$p" in 1) p=vmess ;; 2) p=vless ;; 3) p=trojan ;; 4) p=ss ;; menu) return ;; *) warn "Invalid option"; pause; return ;; esac
     ui_opts "1:Set / edit" "2:Delete"
     ui_select c
@@ -2418,6 +2430,7 @@ msg_proto_note() {
            [[ -z "${REPLY_TEXT//[[:space:]]/}" ]] && { warn "Empty."; pause; return; }
            printf '%s' "$REPLY_TEXT" > "$MSG_DIR/proto_${p}.txt"; chmod 644 "$MSG_DIR/proto_${p}.txt"; ok "Saved." ;;
         2) rm -f "$MSG_DIR/proto_${p}.txt"; ok "Deleted." ;;
+        *) return ;;
     esac
     pause
 }
@@ -2446,10 +2459,92 @@ setup_v2_components() {
 #    ok / err / warn / info              SUCCESS green, ERROR red, WARNING yellow, INFO blue
 #    confirm "Question?" / pause
 # ============================================================================
+_ui_size() { UI_W=""; UI_W="$(ui_cols)"; }
+_ui_emit() {   # <expanded text that already fits>  -> one closed row
+    local w="${UI_W:-$(ui_cols)}" pad
+    _ui_strip "$1"; pad=$(( w - 6 - ${#_UI_PLAIN} )); (( pad < 0 )) && pad=0
+    # the column jump keeps the right border in place even with double-width characters (emoji)
+    printf ' %b│%b %s\033[0m%*s\033[%dG %b│%b\n' "$BD" "$N" "$1" "$pad" '' $(( w - 2 )) "$BD" "$N"
+}
+ui_blank() { _ui_emit ""; }
+ui_raw() {   # ui_raw <literal text> [colour]   command output: never interpreted, hard wrapped
+    local t="$1" c room=$(( ${UI_W:-$(ui_cols)} - 6 ))
+    _ui_strip "$t"; t="${_UI_PLAIN//$'\t'/ }"; t="${t//[[:cntrl:]]/}"
+    printf -v c '%b' "${2:-$W}"
+    while :; do
+        _ui_emit "${c}${t:0:room}"; t="${t:room}"
+        [[ -n "$t" ]] || break
+    done
+}
+ui_block() {   # <command> | ui_block "TITLE"
+    local l n=0
+    ui_title "$1"
+    while IFS= read -r l || [[ -n "$l" ]]; do ui_raw "$l"; n=$(( n + 1 )); done
+    (( n )) || ui_row "${D}none${N}"
+    ui_bot
+}
+ui_copyline() { echo; ui_head "$1"; ui_val "${3:-$G}" "$2"; }   # unbordered, copy-ready
+ui_tend() { (( UI_TN )) || ui_row "${D}none${N}"; ui_bot; }
+_ui_grid() {   # _ui_grid <columns> <cell>...   equal-width cells inside the box
+    local ncol="$1" room=$(( ${UI_W:-$(ui_cols)} - 6 )) cw cell s line="" i=0 pad
+    shift; cw=$(( room / ncol ))
+    for cell in "$@"; do
+        printf -v s '%b' "$cell"; _ui_strip "$s"; pad=$(( cw - ${#_UI_PLAIN} )); (( pad < 0 )) && pad=0
+        line+="$s$(printf '%*s' "$pad" '')"; i=$(( i + 1 ))
+        if (( i % ncol == 0 )); then _ui_emit "$line"; line=""; fi
+    done
+    [[ -n "$line" ]] && _ui_emit "$line"
+    return 0
+}
+ui_domain() {   # DOMAIN row with its TLS badge, never wrapped mid-badge
+    local dom="$1" badge blen room=$(( ${UI_W:-$(ui_cols)} - 6 ))
+    printf -v badge '%b' "$(tls_badge)"; _ui_strip "$badge"; blen=${#_UI_PLAIN}
+    if (( 14 + ${#dom} + blen <= room )); then
+        _ui_line "${D}DOMAIN    ${N} ${BD}›${N} ${W}${dom}${N} ${badge}"
+    else
+        ui_kv "DOMAIN" "$dom"; _ui_emit "             ${badge}"
+    fi
+}
+ui_check() {   # ui_check ok|fail|warn|skip "text"
+    case "$1" in
+        ok)   ui_row "${G}●${N} $2" ;;
+        fail) ui_row "${R}✖ $2${N}" ;;
+        warn) ui_row "${R}▲${N} $2" ;;
+        *)    ui_row "${D}○ $2${N}" ;;
+    esac
+}
+ui_secret() {  # ui_secret "Label" VAR
+    read -rsp "$(printf '%b' "  ${C}›${N} $1 ${BD}❯${N} ")" "$2"; echo
+}
+account_summary() {   # <user> <Password|Secret> <value> <expires> <devices> <data cap>
+    ui_title "ACCOUNT SUMMARY"
+    ui_kv "Username" "$1"
+    ui_kv "$2" "$3"
+    ui_kv "Expires" "$4"
+    ui_kv "Devices" "$5"
+    ui_kv "Data Cap" "$6"
+    ui_bot
+}
+ssh_copy_lines() {   # <user> <password>
+    local u="$1" p="$2" h; h="$(get_host)"
+    ui_copyline "SSH WS · 80" "${h}:80@${u}:${p}"
+    tls_up && ui_copyline "SSL · 443" "${h}:443@${u}:${p}"
+    udp_available && ui_copyline "UDP" "${h}:1-65535@${u}:${p}"
+    if sdns_available; then
+        ui_copyline "SlowDNS NS" "$(sdns_ns)"
+        ui_copyline "SlowDNS KEY" "$(sdns_pub)"
+    fi
+    print_eyad_uri ssh "$u" "$p"
+}
+log_box() {   # log_box "TITLE" <command...>
+    local title="$1"; shift
+    log_lines || return 0
+    "$@" 2>/dev/null | tail -n "$LINES_N" | cut -c1-150 | ui_block "$title"
+}
 ok()   { _ui_wrap "  ${G}✔${N} " "    " $(( $(ui_cols) - 4 )) "${G}SUCCESS${N} $*"; }
 err()  { _ui_wrap "  ${R}✖${N} " "    " $(( $(ui_cols) - 4 )) "${R}ERROR${N} $*"; }
-warn() { _ui_wrap "  ${Y}▲${N} " "    " $(( $(ui_cols) - 4 )) "${Y}WARNING${N} $*"; }
-info() { _ui_wrap "  ${C}●${N} " "    " $(( $(ui_cols) - 4 )) "${C}INFO${N} $*"; }
+warn() { _ui_wrap "  ${R}▲${N} " "    " $(( $(ui_cols) - 4 )) "${R}WARNING${N} $*"; }
+info() { _ui_wrap "  ${C}●${N} " "    " $(( $(ui_cols) - 4 )) "${D}$*${N}"; }
 
 _ui_strip() {   # -> _UI_PLAIN  (text without colour sequences)
     local s="$1"
@@ -2480,9 +2575,9 @@ _ui_wrap() {   # <first prefix> <next prefix> <width> <text>   word wrap; words 
     printf '%b%s%s\033[0m\n' "$first" "$start" "$line"
 }
 ui_note()  { _ui_wrap "  " "  " $(( $(ui_cols) - 2 )) "${D}$*${N}"; }
-ui_title() { ui_top; ui_row "${B}$*${N}"; ui_sep; }
-ui_sec()   { ui_sep; ui_row "${B}$*${N}"; }
-ui_head()  { printf '  %b▌%b %b%s%b\n' "$C" "$N" "$W" "$1" "$N"; }
+ui_title() { ui_top; ui_row "${W}$*${N}"; ui_sep; }
+ui_sec()   { ui_sep; ui_row "${C}$*${N}"; }
+ui_head()  { printf ' %b▌%b %b%s%b\n' "$C" "$N" "$W" "$1" "$N"; }
 ui_pill() {   # ui_pill <state>
     local s="${1,,}" col="$BG_OFF"
     case "$s" in
@@ -2492,20 +2587,28 @@ ui_pill() {   # ui_pill <state>
     esac
     printf '%b %s %b' "$col" "${s^^}" "$N"
 }
-ui_thead() {   # <#> <name heading> <right heading>
-    printf '  %b%-3s %s %s%b\n' "$W" "$1" "$(_ui_pad "$2" $(( $(ui_cols) - 19 )))" "$3" "$N"
-    ui_rule
+ui_thead() {   # <#> <name heading> <right heading>   close with ui_tend
+    local room=$(( ${UI_W:-$(ui_cols)} - 6 )) left pad
+    left="$(_ui_pad "$1" 4)$2"; pad=$(( room - ${#left} - ${#3} )); (( pad < 1 )) && pad=1
+    ui_top; ui_row "${D}${left}$(printf '%*s' "$pad" '')$3${N}"; ui_sep
+    UI_TN=0
 }
-ui_trow() {    # <number> <name> <state or empty> <detail>   long names are never cut
-    local w=$(( $(ui_cols) - 19 )) pill=""
-    [[ -n "$3" ]] && pill="$(ui_pill "$3")"
-    if (( ${#2} <= w )); then printf '  %b%-3s%b %b%s%b %s\n' "$C" "$1" "$N" "$W" "$(_ui_pad "$2" "$w")" "$N" "$pill"
+ui_trow() {    # <number> <name> <state or empty> <detail>
+    local room=$(( ${UI_W:-$(ui_cols)} - 6 )) left pad l
+    (( UI_TN > 0 )) && ui_blank
+    UI_TN=$(( UI_TN + 1 ))
+    left="$(_ui_pad "$1" 4)$2"
+    if [[ -z "$3" ]]; then ui_row "${C}$(_ui_pad "$1" 4)${N}${W}${2//\\/\\\\}${N}"
     else
-        printf '  %b%-3s%b\n' "$C" "$1" "$N"
-        ui_val "$W" "$2"
-        [[ -n "$pill" ]] && printf '      %s\n' "$pill"
+        pad=$(( room - ${#left} - ${#3} - 2 ))
+        if (( pad >= 1 )); then
+            _ui_line "${C}$(_ui_pad "$1" 4)${N}${W}${2//\\/\\\\}${N}$(printf '%*s' "$pad" '')$(ui_pill "$3")"
+        else
+            ui_row "${C}$(_ui_pad "$1" 4)${N}${W}${2//\\/\\\\}${N}"; ui_row "    $(ui_pill "$3")"
+        fi
     fi
-    _ui_wrap "      " "      " $(( $(ui_cols) - 6 )) "${D}$4${N}"
+    [[ -n "$4" ]] || return 0
+    while IFS= read -r l; do _ui_emit "    $l"; done < <(printf -v l '%b' "${D}${4//\\/\\\\}${N}"; _ui_fold $(( room - 4 )) "$l")
 }
 ui_progress() {   # <done> <total>
     local d="$1" t="$2" w pct f i on="" off=""
@@ -2517,7 +2620,7 @@ ui_progress() {   # <done> <total>
     for (( i = 0; i < w; i++ )); do if (( i < f )); then on+="█"; else off+="░"; fi; done
     printf '%b[%b%s%b%s%b]%b %3d%%' "$BD" "$C" "$on" "$BD" "$off" "$BD" "$N" "$pct"
 }
-ui_phase() { echo; printf '  %b %s %b\n' "$BGC" "$1" "$N"; ui_note "$2"; }
+ui_phase() { echo; printf '  %b %s %b\n' "$BGC" "$1" "$N"; }
 tls_badge() {
     if [[ -z "$(get_domain)" ]] || ! has_tls; then printf '%b NO TLS %b' "$BG_BAD" "$N"
     elif fallback_active; then printf '%b TEMP CERT %b' "$BG_WARN" "$N"
@@ -2525,61 +2628,40 @@ tls_badge() {
     elif origin_active; then printf '%b ORIGIN TLS %b' "$BG_OK" "$N"
     else printf '%b TLS OK %b' "$BG_OK" "$N"; fi
 }
-ui_welcome() {   # first-boot hero card
+ui_welcome() {   # first-boot screen
     local os
     os="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
-    clear
+    _ui_size; clear
     ui_banner
-    ui_title "WELCOME TO THE VPN MANAGER"
-    ui_row "${BGC} ${SCRIPT_VERSION} ${N}"
+    ui_title "SETUP · ${SCRIPT_VERSION}"
     ui_kv "OS" "${os:-unknown}"
     ui_kv "Kernel" "$(uname -r)"
     ui_kv "Arch" "$(uname -m)"
     ui_bot
-    ui_top
-    ui_row "${C}[1]${N} ${W}Fresh Zero-Touch Installation${N}"
-    ui_row "${D}Set up every protocol on this server${N}"
-    ui_bot
-    ui_top
-    ui_row "${C}[2]${N} ${W}Migrate & Restore from Encrypted Backup${N}"
-    ui_row "${D}Move from another VPS with a .enc file or token${N}"
-    ui_bot
+    UI_FOOT="x:Exit" ui_opts "1:Fresh installation" "2:Migrate & restore backup"
 }
 install_summary() {
-    echo; ui_head "INSTALL SUMMARY"
-    if udpc_installed; then
-        ui_title "UDP CUSTOM · client format"
-        ui_val "$G" "${INSTALL_DOMAIN}:1-65535@user:pass"
-        ui_bot
-    fi
+    echo
+    if udpc_installed; then ui_copyline "UDP CUSTOM" "${INSTALL_DOMAIN}:1-65535@user:pass"; fi
     if sdns_installed; then
-        sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"
-        ui_title "SLOWDNS PUBLIC KEY (menu → 7)"
-        ui_val "$G" "$(sdns_pub)"
-        ui_bot
+        echo; sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"
+        ui_copyline "SLOWDNS PUBLIC KEY" "$(sdns_pub)"
     fi
     if hy_installed; then
-        ui_title "HYSTERIA v1 (menu → 9)"
-        ui_kv "UDP port" "$(hy_port)"
-        ui_kv "Obfs" "$(hy_obfs)"
-        ui_bot
+        echo; ui_title "HYSTERIA v1"; ui_kv "UDP port" "$(hy_port)"; ui_kv "Obfs" "$(hy_obfs)"; ui_bot
     fi
     if reality_up; then
-        ui_title "VLESS REALITY"
-        ui_kv "SNI" "$(reality_get REALITY_SNI)"
-        ui_kv "PublicKey" "$(reality_get REALITY_PUBLIC_KEY)"
-        ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"
-        ui_bot
+        echo; ui_title "VLESS REALITY"; ui_kv "SNI" "$(reality_get REALITY_SNI)"; ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"; ui_bot
+        ui_copyline "REALITY PUBLIC KEY" "$(reality_get REALITY_PUBLIC_KEY)"
     fi
     if ovpn_installed; then
-        ui_title "OPENVPN XOR (menu → 8 → 2)"
-        ui_kv "Ports" "$(ovpn_port udp)/udp · $(ovpn_port tcp)/tcp"
-        ui_val "$G" "$(ovpn_client_file udp)"
-        ui_val "$G" "$(ovpn_client_file tcp)"
-        ui_bot
+        echo; ui_title "OPENVPN XOR"; ui_kv "Ports" "$(ovpn_port udp)/udp · $(ovpn_port tcp)/tcp"; ui_bot
+        ui_copyline "UDP FILE" "$(ovpn_client_file udp)"
+        ui_copyline "TCP FILE" "$(ovpn_client_file tcp)"
     fi
 }
 ui_cols() {
+    if [[ -n "$UI_W" ]]; then echo "$UI_W"; return; fi
     local c=""
     { c="$(stty size </dev/tty)"; c="${c##* }"; } 2>/dev/null     # real terminal width, even inside $( )
     [[ "$c" =~ ^[0-9]+$ ]] && (( c > 0 )) || c="${COLUMNS:-}"
@@ -2591,17 +2673,16 @@ ui_cols() {
 }
 _ui_dash() { local n="$1" s; (( n < 1 )) && return; printf -v s '%*s' "$n" ''; printf '%s' "${s// /─}"; }
 ui_hr()   { _ui_dash $(( $(ui_cols) - 4 )); }
-ui_rule() { printf "  %b%s%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_top()  { printf "  %b╭%s╮%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_sep()  { printf "  %b├%s┤%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_bot()  { printf "  %b╰%s╯%b\n" "$BD" "$(ui_hr)" "$N"; }
-_ui_line() {   # _ui_line <text>   one closed box row; the text must already fit (ui_cols - 6)
-    local s cols pad
+ui_rule() { printf " %b%s%b\n" "$BD" " $(ui_hr)" "$N"; }
+ui_top()  { printf " %b╭%s╮%b\n" "$BD" "$(ui_hr)" "$N"; }
+ui_sep()  { printf " %b├%s┤%b\n" "$BD" "$(ui_hr)" "$N"; }
+ui_bot()  { printf " %b╰%s╯%b\n" "$BD" "$(ui_hr)" "$N"; }
+_ui_line() {   # _ui_line <text with colour escapes>   wraps when too long
+    local s l room=$(( ${UI_W:-$(ui_cols)} - 6 ))
     printf -v s '%b' "$1"
-    cols="$(ui_cols)"; _ui_strip "$s"
-    pad=$(( cols - 6 - ${#_UI_PLAIN} )); (( pad < 0 )) && pad=0
-    # the column jump keeps the right border in place even with double-width characters (emoji)
-    printf '  %b│%b %s\033[0m%*s\033[%dG %b│%b\n' "$BD" "$N" "$s" "$pad" '' $(( cols - 1 )) "$BD" "$N"
+    _ui_strip "$s"
+    if (( ${#_UI_PLAIN} <= room )); then _ui_emit "$s"; return; fi
+    while IFS= read -r l; do _ui_emit "$l"; done < <(_ui_fold "$room" "${s//\\/\\\\}")
 }
 _ui_fold() {   # <width> <text>   word wrap to lines of at most <width>; only over-long words are split
     local room="$1" s word line="" len=0 wl carry="" start="" rest head
@@ -2629,14 +2710,11 @@ _ui_fold() {   # <width> <text>   word wrap to lines of at most <width>; only ov
     done
     printf '%s%s\033[0m\n' "$start" "$line"
 }
-ui_row()  {
-    local l
-    while IFS= read -r l; do _ui_line "${l//\\/\\\\}"; done < <(_ui_fold $(( $(ui_cols) - 6 )) "$*")
-}
+ui_row() { _ui_line "$*"; }
 
-ui_gradient() {   # ui_gradient "plain text"  -> per-letter gradient (256 colours) or plain cyan
+ui_gradient() {   # ui_gradient "plain text"  -> Royal Blue -> Electric Cyan
     local t="$1" i n=${#1} k
-    local -a pal=(33 39 45 44 43 49 48 84)
+    local -a pal=(27 33 39 45 51)
     if (( HC == 1 && n > 0 )); then
         for (( i = 0; i < n; i++ )); do
             k=$(( i * ${#pal[@]} / n ))
@@ -2652,7 +2730,7 @@ _ui_boxline() {   # _ui_boxline "<plain text>" "<coloured text>"   centred line 
     local plain="$1" colored="$2" iw lp rp
     iw=$(( $(ui_cols) - 4 )); lp=$(( (iw - ${#plain}) / 2 )); (( lp < 0 )) && lp=0
     rp=$(( iw - ${#plain} - lp )); (( rp < 0 )) && rp=0
-    printf "  %b│%b%*s%b%*s%b│%b\n" "$BD" "$N" "$lp" "" "$colored" "$rp" "" "$BD" "$N"
+    printf " %b│%b%*s%b%*s%b│%b\n" "$BD" "$N" "$lp" "" "$colored" "$rp" "" "$BD" "$N"
 }
 
 _ui_logo() {   # 3-row block logo, every row is exactly 33 characters
@@ -2667,13 +2745,13 @@ _ui_logo() {   # 3-row block logo, every row is exactly 33 characters
 ui_banner() {
     local iw row blank bar item line=""
     iw=$(( $(ui_cols) - 4 )); printf -v blank '%33s' ''
-    printf "  %b╭%s╮%b\n" "$BD" "$(_ui_dash "$iw")" "$N"
+    ui_top
     if (( iw >= 33 )) && [[ "$(locale charmap 2>/dev/null)" == "UTF-8" ]]; then
         while IFS= read -r row; do _ui_boxline "$blank" "$(ui_gradient "$row")"; done < <(_ui_logo)
     else
         _ui_boxline "E Y A D   T E C H" "$(ui_gradient "E Y A D   T E C H")"
     fi
-    bar="$(_ui_dash $(( iw - 4 )))"; bar="${bar//─/▀}"
+    bar="$(_ui_dash $(( iw - 2 )))"; bar="${bar//─/▀}"
     _ui_boxline "$bar" "$(ui_gradient "$bar")"
     for item in "SSH" "XRAY REALITY/XHTTP" "HYSTERIA" "OPENVPN XOR" "SLOWDNS" "UDP"; do
         if [[ -n "$line" ]] && (( ${#line} + 3 + ${#item} > iw - 2 )); then
@@ -2682,56 +2760,51 @@ ui_banner() {
         line+="${line:+ · }$item"
     done
     _ui_boxline "$line" "${D}${line}${N}"
-    printf "  %b╰%s╯%b\n" "$BD" "$(_ui_dash "$iw")" "$N"
+    ui_bot
 }
 
 ui_page() {   # ui_page "SECTION › PAGE"
-    local dom ip title="$1" crumb; dom="$(get_domain)"; [[ -z "$dom" ]] && dom="not set"
-    ip="$(get_ip)"
-    clear
+    local dom title="$1" crumb
+    _ui_size; clear
+    dom="$(get_domain)"; [[ -z "$dom" ]] && dom="not set"
     ui_top
-    ui_row "${D}IP${N} ${W}${ip}${N}"
-    ui_row "${D}DOMAIN${N} ${W}${dom}${N} $(tls_badge)"
+    ui_kv "IP" "$(get_ip)"
+    ui_domain "$dom"
     ui_bot
     crumb="EYAD TECH"
     title="${title//  ›  / › }"
     [[ "$title" != "EYAD TECH" ]] && crumb+=" › ${title^^}"
-    _ui_wrap "  ${C}▌${N} " "  ${C}▌${N} " $(( $(ui_cols) - 4 )) "${W}${crumb}${N}"
-    ui_rule
+    _ui_wrap " ${C}▌${N} " " ${C}▌${N} " $(( $(ui_cols) - 4 )) "${W}${crumb}${N}"
 }
-draw_header_mini() { ui_page "EYAD TECH"; }   # kept for old call sites
 
-ui_opts() {   # ui_opts "@SECTION" "1:Create user" "2:Delete user" ...
-    local cols inner half lw item k l cell left="" i=0 two=0 first w
-    cols="$(ui_cols)"; inner=$(( cols - 6 ))
-    half=$(( (inner - 2) / 2 )); lw=$(( half - 6 )); (( cols >= 56 )) && two=1
-    _ui_flush() { [[ -n "$left" ]] && _ui_line "$left"; left=""; i=0; }
+ui_opts() {   # ui_opts "@SECTION" "1:Label" ...   one column below 76 columns
+    local cols half item k l cell left="" two=0 seen=0 pad foot="${UI_FOOT:-0:Back}"
+    cols="$(ui_cols)"; (( cols >= 76 )) && two=1; half=$(( (cols - 6) / 2 ))
     ui_top
     for item in "$@"; do
         if [[ "$item" == @* ]]; then
-            _ui_flush; ui_row "${B}${item#@}${N}"; continue
+            if [[ -n "$left" ]]; then _ui_line "$left"; left=""; fi
+            if (( seen )); then ui_blank; ui_sep; fi
+            ui_row "${W}${item#@}${N}"; ui_blank; seen=1; continue
         fi
         k="${item%%:*}"; l="${item#*:}"
-        if (( ! two || ${#l} > lw )); then
-            _ui_flush
-            first="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} "
-            while IFS= read -r w; do _ui_line "${first}${w}"; first="      "; done < <(_ui_fold $(( inner - 6 )) "$l")
-            continue
-        fi
-        cell="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} $(_ui_pad "$l" "$lw")"
-        if (( i % 2 == 0 )); then left="$cell"; else _ui_line "${left}  ${cell}"; left=""; fi
-        i=$((i+1))
+        cell="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} ${W}${l}${N}"
+        if (( ! two )); then _ui_line "$cell"; continue; fi
+        if [[ -z "$left" ]]; then left="$cell"; continue; fi
+        printf -v pad '%b' "$left"; _ui_strip "$pad"; pad=$(( half - ${#_UI_PLAIN} )); (( pad < 1 )) && pad=1
+        _ui_line "${left}$(printf '%*s' "$pad" '')${cell}"; left=""
     done
-    _ui_flush
-    unset -f _ui_flush
+    [[ -n "$left" ]] && _ui_line "$left"
+    ui_sep
+    ui_row "${D}$(printf '%3s' "${foot%%:*}") ▸ ${foot#*:}${N}"
     ui_bot
 }
 
-ui_select() {   # "menu" = back in every submenu, "exit" / "x" = shell (main menu only)
+ui_select() {   # "menu"/"0" = back, "exit"/"x" = shell (main menu only)
     read -rp "$(printf '%b' "  ${C}❯${N} ${W}Select${N} ${BD}›${N} ")" "$1" || { echo; exit 0; }   # input closed
     local _v="${!1}"
     _v="${_v//[[:space:]]/}"
-    case "${_v,,}" in menu|exit|x) _v="${_v,,}" ;; esac
+    case "${_v,,}" in 0) _v="menu" ;; menu|exit|x) _v="${_v,,}" ;; esac
     printf -v "$1" '%s' "$_v"
 }
 ui_in() {     # ui_in "Label" VAR     (locals are prefixed so they never shadow VAR)
@@ -2752,19 +2825,15 @@ confirm() {
 }
 pause() { echo; read -rp "$(printf '%b' "  ${D}↵ Press ENTER to continue${N} ")" _; }
 
-ui_rowr() {   # user text, printed literally
-    local l w=$(( $(ui_cols) - 6 )) t="${*//$'\t'/    }"
-    while IFS= read -r l; do _ui_line "${l//\\/\\\\}"; done < <(printf '%s\n' "$t" | fold -s -w "$w")
-}
-ui_kv() {     # ui_kv <label> <value>    a value that does not fit goes on its own clean line
-    local v="${2//\\/\\\\}" cols; cols="$(ui_cols)"
-    if (( ${#2} + 19 <= cols )); then
-        _ui_line "${D}$(_ui_pad "$1" 10)${N} ${BD}›${N} ${W}${v}${N}"
+ui_rowr() { ui_raw "$*"; }
+ui_kv() {      # ui_kv <label> <value>
+    local room=$(( ${UI_W:-$(ui_cols)} - 6 )) lw=10
+    (( ${#1} > lw )) && lw=${#1}
+    if (( lw + 3 + ${#2} <= room )); then
+        _ui_line "${D}$(_ui_pad "$1" "$lw")${N} ${BD}›${N} ${W}${2//\\/\\\\}${N}"
     else
         _ui_line "${D}$1${N} ${BD}›${N}"
-        if (( ${#2} + 8 <= cols )); then _ui_line "  ${W}${v}${N}"
-        elif [[ "$2" == *" "* ]]; then ui_row "${W}$2${N}"      # plain text wraps inside the box
-        else ui_val "$W" "$2"; fi                              # keys / links stay copy-ready
+        if [[ "$2" == *" "* ]]; then _ui_line "${W}${2//\\/\\\\}${N}"; else ui_raw "$2"; fi
     fi
 }
 ui_val()  { printf '%b%s%b\n' "$1" "$2" "$N"; }   # copy-ready: no border, no indent
@@ -2876,13 +2945,15 @@ refresh_nginx() {
     haproxy_apply
 }
 
-ssl_fail_hint() {   # explains clearly when Let's Encrypt refused because of its rate limit
+ssl_fail_hint() {   # Let's Encrypt rate limit
     local retry
     grep -q 'too many certificates' "$LOG_FILE" 2>/dev/null || return 1
     retry="$(grep -oE 'retry after [0-9-]+ [0-9:]+ UTC' "$LOG_FILE" | tail -1 | sed 's/retry after //')"
-    err "Let's Encrypt limit reached: max 5 certificates per week for the same domain name."
-    info "Try this same domain again after: ${W}${retry:-a few days}${N}"
-    info "Or use another sub-domain now: ${W}vpn2.yourdomain.com${N}"
+    err "Let's Encrypt limit reached."
+    ui_title "RATE LIMIT"
+    ui_kv "Limit" "5 certificates / week / name"
+    ui_kv "Retry" "${retry:-in a few days}"
+    ui_bot
     return 0
 }
 
@@ -3012,66 +3083,71 @@ PYEOF
 selftest_run() {
     local bad=0 host spec port mode path r d ip a
     host="$(get_host)"; ip="$(get_ip)"
-    echo -e "${W}EYAD TECH self-test   host: ${host}  ip: ${ip}${N}\n"
+    _st() {   # _st <label> <probe result>
+        if [[ "$2" == OK* ]]; then ui_check ok "$1"; else ui_check fail "$1 · $2"; bad=$((bad+1)); fi
+    }
+    ui_title "SELF-TEST"
+    ui_kv "Host" "$host"; ui_kv "IP" "$ip"
+    ui_sec "SERVICES"
     for spec in xray nginx ssh eyad-ws-ssh eyadtech-limiter eyad-udpgw; do
-        if systemctl is-active --quiet "$spec" 2>/dev/null; then echo -e "  ${G}[OK]${N}   service $spec"
-        else echo -e "  ${R}[FAIL]${N} service $spec"; bad=$((bad+1)); fi
+        if systemctl is-active --quiet "$spec" 2>/dev/null; then ui_check ok "$spec"; else ui_check fail "$spec"; bad=$((bad+1)); fi
     done
+    ui_sec "CONFIG & TLS"
     if has_tls; then
-        echo -e "  ${G}[OK]${N}   certificate: $(openssl x509 -enddate -noout -in "$(pem_cert_active && echo "$HAP_PEM" || echo "/etc/letsencrypt/live/$(get_domain)/cert.pem")" 2>/dev/null | sed 's/notAfter=/expires /')"
-        if systemctl is-active --quiet haproxy 2>/dev/null; then echo -e "  ${G}[OK]${N}   service haproxy"
+        ui_kv "Cert" "$(openssl x509 -enddate -noout -in "$(pem_cert_active && echo "$HAP_PEM" || echo "/etc/letsencrypt/live/$(get_domain)/cert.pem")" 2>/dev/null | sed 's/notAfter=/expires /')"
+        if systemctl is-active --quiet haproxy 2>/dev/null; then ui_check ok "haproxy"
         else
-            echo -e "  ${R}[FAIL]${N} service haproxy"; bad=$((bad+1))
-            journalctl -u haproxy --no-pager -n 6 -o cat 2>/dev/null | cut -c1-110 | sed 's/^/           /'
+            ui_check fail "haproxy"; bad=$((bad+1))
+            while IFS= read -r r; do ui_raw "  $r" "$D"; done < <(journalctl -u haproxy --no-pager -n 6 -o cat 2>/dev/null | cut -c1-110)
         fi
-        if haproxy -c -q -f "$HAP_CFG" >/dev/null 2>&1; then echo -e "  ${G}[OK]${N}   haproxy config valid"
+        if haproxy -c -q -f "$HAP_CFG" >/dev/null 2>&1; then ui_check ok "haproxy config"
         else
-            echo -e "  ${R}[FAIL]${N} haproxy config"; bad=$((bad+1))
-            haproxy -c -f "$HAP_CFG" 2>&1 | head -4 | cut -c1-110 | sed 's/^/           /'
+            ui_check fail "haproxy config"; bad=$((bad+1))
+            while IFS= read -r r; do ui_raw "  $r" "$D"; done < <(haproxy -c -f "$HAP_CFG" 2>&1 | head -4 | cut -c1-110)
         fi
-        [[ -f "$APP_DIR/.tls_fallback" ]] && echo -e "  ${Y}[WARN]${N} HAProxy failed - Nginx fallback active: TLS + WebSocket work, SSH-over-SSL does not"
+        [[ -f "$APP_DIR/.tls_fallback" ]] && ui_check warn "Nginx fallback active: SSH-over-SSL off"
     else
-        echo -e "  ${Y}[--]${N}   no SSL certificate yet (443 is closed)  -> menu > 10 > 1"
+        ui_check skip "no SSL certificate (443 closed)"
     fi
-    xray run -test -c "$XRAY_CONF" >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   xray config valid" || { echo -e "  ${R}[FAIL]${N} xray config"; bad=$((bad+1)); }
-    nginx -t >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   nginx config valid" || { echo -e "  ${R}[FAIL]${N} nginx config"; bad=$((bad+1)); }
-    echo -e "\n  ${W}Listening ports:${N} $(ss -Htln | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
-    echo -e "\n  ${W}SSH over WebSocket (Nginx -> bridge -> sshd):${N}"
-    r="$(ws_probe 127.0.0.1 "$PORT_SSHWS" plain "$host" /)"; echo -e "  bridge direct      : $r"; [[ "$r" == OK* ]] || bad=$((bad+1))
+    if xray run -test -c "$XRAY_CONF" >/dev/null 2>&1; then ui_check ok "xray config"; else ui_check fail "xray config"; bad=$((bad+1)); fi
+    if nginx -t >/dev/null 2>&1; then ui_check ok "nginx config"; else ui_check fail "nginx config"; bad=$((bad+1)); fi
+    ui_kv "Ports" "$(ss -Htln | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
+    ui_sec "SSH OVER WEBSOCKET"
+    _st "bridge direct" "$(ws_probe 127.0.0.1 "$PORT_SSHWS" plain "$host" /)"
     for spec in "80:plain:/" "80:plain:/ssh-ws" "8080:plain:/"; do
         IFS=: read -r port mode path <<<"$spec"
-        r="$(ws_probe 127.0.0.1 "$port" "$mode" "$host" "$path")"
-        printf "  port %-4s %-8s: %s\n" "$port" "$path" "$r"; [[ "$r" == OK* ]] || bad=$((bad+1))
+        _st "port $port $path" "$(ws_probe 127.0.0.1 "$port" "$mode" "$host" "$path")"
     done
-    echo -e "\n  ${W}TLS (HAProxy -> Nginx -> bridge):${N}"
+    ui_sec "TLS"
     if has_tls; then
         for spec in "443:tls:/" "443:tls:/ssh-ws" "8443:tls:/"; do
             IFS=: read -r port mode path <<<"$spec"
-            r="$(ws_probe 127.0.0.1 "$port" "$mode" "$host" "$path")"
-            printf "  port %-4s %-8s: %s\n" "$port" "$path" "$r"; [[ "$r" == OK* ]] || bad=$((bad+1))
+            _st "port $port $path" "$(ws_probe 127.0.0.1 "$port" "$mode" "$host" "$path")"
         done
-        echo -e "\n  ${W}SSH over SSL (direct, no payload):${N}"
-        r="$(ssl_ssh_probe 127.0.0.1 443 "$host" send)"; echo -e "  443 client-first   : $r"; [[ "$r" == OK* ]] || bad=$((bad+1))
-        r="$(ssl_ssh_probe 127.0.0.1 443 "$host" wait)"; echo -e "  443 server-first   : $r"; [[ "$r" == OK* ]] || bad=$((bad+1))
-        r="$(ssl_ssh_probe 127.0.0.1 8443 "$host" send)"; echo -e "  8443 client-first  : $r"; [[ "$r" == OK* ]] || bad=$((bad+1))
+        _st "443 SSL client-first" "$(ssl_ssh_probe 127.0.0.1 443 "$host" send)"
+        _st "443 SSL server-first" "$(ssl_ssh_probe 127.0.0.1 443 "$host" wait)"
+        _st "8443 SSL client-first" "$(ssl_ssh_probe 127.0.0.1 8443 "$host" send)"
     else
-        echo -e "  ${Y}skipped (no SSL certificate)${N}"
+        ui_check skip "skipped (no certificate)"
     fi
-    echo -e "\n  ${W}Domain / Cloudflare:${N}"
+    ui_sec "DOMAIN"
     d="$(get_domain)"
-    if [[ -z "$d" ]]; then echo -e "  ${Y}no domain set${N}"
+    if [[ -z "$d" ]]; then ui_check skip "no domain set"
     else
         a="$(dig +short A "$d" 2>/dev/null | grep -E '^[0-9.]+$' | head -1)"
-        if [[ "$a" == "$ip" ]]; then echo -e "  ${G}[OK]${N}   $d -> this server (DNS only)"
-        elif [[ -n "$a" ]] && is_cf_ip "$a"; then echo -e "  ${Y}[CF]${N}   $d is proxied by Cloudflare ($a)"
-        else echo -e "  ${R}[FAIL]${N} $d resolves to ${a:-nothing}"; fi
+        if [[ "$a" == "$ip" ]]; then ui_check ok "$d -> this server"
+        elif [[ -n "$a" ]] && is_cf_ip "$a"; then ui_check warn "$d proxied by Cloudflare"
+        else ui_check fail "$d -> ${a:-nothing}"; fi
     fi
-    echo; if [[ $bad -eq 0 ]]; then echo -e "${G}ALL CHECKS PASSED${N}"; else echo -e "${R}${bad} CHECK(S) FAILED${N}  - check $LOG_FILE or contact support (${OWNER_NAME})"; fi
+    ui_sec "RESULT"
+    if (( bad == 0 )); then ui_check ok "ALL CHECKS PASSED"; else ui_check fail "$bad CHECK(S) FAILED"; ui_kv "Log" "$LOG_FILE"; fi
+    ui_bot
+    unset -f _st
     return $bad
 }
 
 tools_selftest() {
-    ui_page "SERVER & SECURITY  ›  SELF-TEST"
+    ui_page "HEALTH › SELF-TEST"
     selftest_run
     pause
 }
@@ -3110,141 +3186,66 @@ udp_available() {   # 0 only if a UDP-Custom compatible service is really runnin
     return 1
 }
 
-ssh_formats() {     # ssh_formats <user> <pass>  -> prints verified blocks, sets FMT_WS/FMT_SSL/FMT_UDP
-    local u="$1" p="$2" dom host r1 r2 l
-    dom="$(get_domain)"; host="${dom:-$(get_ip)}"
-    FMT_WS="${host}:80@${u}:${p}"; FMT_SSL="${host}:443@${u}:${p}"; FMT_UDP=""; FMT_SDNS=""
-    [[ -z "$dom" ]] && warn "No domain configured - the server IP is used (SSL needs a domain)."
-    info "Verifying the connection paths on this server..."
-    r1="$(ws_probe 127.0.0.1 80 plain "$host" /)"
-    r2="$(ssl_ssh_probe 127.0.0.1 443 "$host" send)"
-    echo
-    ui_top
-    if [[ "$r1" == OK* ]]; then ui_row "${W}SSH WS · 80${N} $(ui_pill verified)"
-    else ui_row "${W}SSH WS · 80${N} ${BG_BAD} NOT WORKING ${N} ${r1}"; fi
-    ui_val "$G" "$FMT_WS"
-    ui_sep
-    if [[ "$r2" == OK* ]]; then ui_row "${W}SSL · 443${N} $(ui_pill verified)"
-    else ui_row "${W}SSL · 443${N} ${BG_BAD} NOT WORKING ${N} ${r2}"; ui_row "${Y}fix: menu → 10 → 7, then 11 → 9 → 2${N}"; fi
-    ui_val "$G" "$FMT_SSL"
-    ui_sep
-    if udp_available; then
-        FMT_UDP="${host}:1-65535@${u}:${p}"
-        ui_row "${W}UDP CUSTOM${N} $(ui_pill active)"
-        ui_val "$G" "$FMT_UDP"
-        ui_row "${D}1-65535 is a port range for the client, not a list of open ports.${N}"
-    else
-        ui_row "${W}UDP CUSTOM${N} ${BG_OFF} NOT INSTALLED ${N}"
-        ui_row "${D}Install it from the main menu → 6.${N}"
-    fi
-    ui_sep
-    if sdns_available; then
-        FMT_SDNS="NS: $(sdns_ns)"$'\n'"KEY: $(sdns_pub)"$'\n'"USER: ${u}"$'\n'"PASS: ${p}"
-        ui_row "${W}SLOWDNS${N} $(ui_pill active)"
-        while IFS= read -r l; do ui_val "$G" "$l"; done <<<"$FMT_SDNS"
-    elif sdns_installed; then
-        ui_row "${W}SLOWDNS${N} $(ui_pill stopped) menu → 7 → 3"
-    else
-        ui_row "${W}SLOWDNS${N} ${BG_OFF} NOT INSTALLED ${N} menu → 7"
-    fi
-    ui_bot
-}
 
-ui_copy() {         # ui_copy "label" "text"  (OSC52 clipboard + a clean line to long-press)
-    printf '\033]52;c;%s\a' "$(printf '%s' "$2" | base64 -w0)"
-    echo; ui_top; ui_row "${W}$1${N}"; while IFS= read -r l; do ui_val "$G" "$l"; done <<<"$2"; ui_bot
-    info "Copied to your terminal clipboard if it supports it - otherwise long-press the green line."
-}
 
-ssh_copy_menu() {   # uses FMT_*
-    local c all
-    while true; do
-        echo
-        local -a mo=("1:Copy SSH WS" "2:Copy SSL")
-        [[ -n "$FMT_UDP"  ]] && mo+=("3:Copy UDP")
-        [[ -n "$FMT_SDNS" ]] && mo+=("4:Copy SlowDNS")
-        mo+=("5:Copy ALL")
-        ui_opts "${mo[@]}"
-        ui_select c
-        case "$c" in
-            1) ui_copy "SSH WS" "$FMT_WS" ;;
-            2) ui_copy "SSL" "$FMT_SSL" ;;
-            3) [[ -n "$FMT_UDP" ]] && ui_copy "UDP" "$FMT_UDP" || warn "UDP is not available." ;;
-            4) [[ -n "$FMT_SDNS" ]] && ui_copy "SlowDNS" "$FMT_SDNS" || warn "SlowDNS is not available." ;;
-            5) all="SSH WS:"$'\n'"$FMT_WS"$'\n\n'"SSL:"$'\n'"$FMT_SSL"
-               [[ -n "$FMT_UDP" ]] && all+=$'\n\n'"UDP:"$'\n'"$FMT_UDP"
-               [[ -n "$FMT_SDNS" ]] && all+=$'\n\n'"SlowDNS:"$'\n'"$FMT_SDNS"
-               printf '\033]52;c;%s\a' "$(printf '%s' "$all" | base64 -w0)"
-               echo; ui_top; while IFS= read -r l; do ui_val "$G" "$l"; done <<<"$all"; ui_bot
-               info "Copied to your terminal clipboard if supported - otherwise long-press to select." ;;
-            menu|"") return ;;
-            *) warn "Invalid option" ;;
-        esac
-    done
-}
 
 ssh_create() {
-    local u p days lim
-    ui_page "SSH MANAGER › CREATE USER"
+    local u p days lim dev cap
+    ui_page "SSH › CREATE USER"
     ui_in "Username" u
-    valid_name "$u" || { err "Invalid name (3-32 chars: letters, numbers, _ -)"; pause; return; }
-    id "$u" &>/dev/null && { err "User already exists on the system."; pause; return; }
-    ui_in "Password (empty = random)" p
+    valid_name "$u" || { err "Invalid name (3-32: letters, numbers, _ -)"; pause; return; }
+    id "$u" &>/dev/null && { err "User already exists."; pause; return; }
+    ui_in "Password" p
     [[ -z "$p" ]] && p="$(rand_pass)"
-    ask_num "Days valid" 30 1 3650 || { pause; return; }; days="$NUM"
-    info "0 = unlimited devices"
-    ask_num "Max simultaneous devices" 1 0 100 || { pause; return; }; lim="$NUM"
+    ask_num "Days" 30 1 3650 || { pause; return; }; days="$NUM"
+    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
     ask_gb || { pause; return; }
-    ssh_add_user "$u" "$p" "$days" "$lim" || { err "Failed to create the account."; pause; return; }
-    eg quota-set ssh "$u" "$GB" || warn "Data cap not saved."
-    echo; ok "SSH account created"
-    ui_top
-    ui_kv "Username" "$u"
-    ui_kv "Password" "$p"
-    ui_kv "Expires" "$(ssh_exp_text "$u")"
-    ui_kv "Max conn" "$([[ $lim -gt 0 ]] && echo "$lim" || echo unlimited)"
-    ui_kv "Data cap" "$([[ $GB -gt 0 ]] && echo "$GB GB" || echo unlimited)"
-    ui_bot
-    echo
-    ssh_formats "$u" "$p"
-    print_eyad_uri ssh "$u" "$p"
-    ssh_copy_menu
+    ssh_add_user "$u" "$p" "$days" "$lim" >/dev/null || { err "Failed to create the account."; pause; return; }
+    dev="$lim"; (( lim == 0 )) && dev="unlimited"
+    (( lim > 0 )) && [[ "$(ssh_limit_get "$u")" != "$lim" ]] && dev="NOT SAVED"
+    cap="unlimited"; (( GB > 0 )) && cap="$GB GB"
+    eg quota-set ssh "$u" "$GB" >/dev/null 2>&1 || cap="NOT SAVED"
+    ui_page "SSH › ACCOUNT"
+    account_summary "$u" "Password" "$p" "$(ssh_exp_text "$u")" "$dev" "$cap"
+    ssh_copy_lines "$u" "$p"
+    pause
 }
 
 ssh_account_details() {
-    local u p lim card host
-    ui_page "SSH  ›  ACCOUNT DETAILS"
+    local u p lim host card st
+    ui_page "SSH › ACCOUNT DETAILS"
     ssh_list_inline
     ui_in "Username" u
     if ! { valid_name "$u" && id "$u" &>/dev/null; }; then err "User not found."; pause; return; fi
     p="$(ssh_acc_pass "$u")"; lim="$(ssh_limit_get "$u")"
-    ui_top
+    st="active"; ssh_is_expired "$u" && st="expired"
+    ui_page "SSH › ACCOUNT DETAILS"
+    ui_title "ACCOUNT"
     ui_kv "Username" "$u"
+    ui_kv "Password" "${p:-not stored}"
     ui_kv "Created" "$(ssh_acc_created "$u")"
-    ui_kv "Expires" "$(ssh_exp_text "$u") ($(ssh_is_expired "$u" && echo expired || echo active))"
-    ui_kv "Limit" "${lim:-unlimited}"
+    ui_kv "Expires" "$(ssh_exp_text "$u")"
+    ui_kv "Status" "$st"
+    ui_kv "Devices" "${lim:-unlimited}"
     ui_kv "Online" "$(ssh_online "$u")"
-    ui_bot
-    if [[ -z "$p" ]]; then
-        echo; warn "Password not stored. Set one: SSH → 4 → 1."
-        pause; return
-    fi
+    [[ -n "$p" ]] || { ui_bot; pause; return; }
     host="$(get_host)"
-    FMT_WS="${host}:80@${u}:${p}"; FMT_SSL="${host}:443@${u}:${p}"; FMT_UDP=""; FMT_SDNS=""
-    udp_available && FMT_UDP="${host}:1-65535@${u}:${p}"
-    sdns_available && FMT_SDNS="NS: $(sdns_ns)"$'\n'"KEY: $(sdns_pub)"$'\n'"USER: ${u}"$'\n'"PASS: ${p}"
-    echo
-    ui_top
-    if [[ "$(ws_probe 127.0.0.1 80 plain "$host" /)" == OK* ]]; then ui_row "${W}SSH WS · 80${N} $(ui_pill verified)"
-    else ui_row "${W}SSH WS · 80${N} ${BG_BAD} NOT WORKING ${N}"; fi
-    if [[ "$(ssl_ssh_probe 127.0.0.1 443 "$host" send)" == OK* ]]; then ui_row "${W}SSL · 443${N} $(ui_pill verified)"
-    else ui_row "${W}SSL · 443${N} ${BG_BAD} NOT WORKING ${N}"; fi
-    ui_bot; echo
+    ui_sec "PATHS"
+    if [[ "$(ws_probe 127.0.0.1 80 plain "$host" /)" == OK* ]]; then ui_check ok "SSH WS · 80"; else ui_check fail "SSH WS · 80"; fi
+    if [[ "$(ssl_ssh_probe 127.0.0.1 443 "$host" send)" == OK* ]]; then ui_check ok "SSL · 443"; else ui_check fail "SSL · 443"; fi
+    pem_cert_active && ui_kv "TLS cert" "not publicly trusted"
+    ui_bot
+    ssh_copy_lines "$u" "$p"
+    hy_installed && ui_copyline "HYSTERIA (shared)" "$(hy_uri)"
+    if ovpn_installed; then
+        echo; ui_title "OPENVPN"
+        ui_kv "Ports" "$(ovpn_port udp)/udp · $(ovpn_port tcp)/tcp"
+        ui_kv "Scramble" "$(ovpn_scramble_line | sed 's/^scramble //' | grep . || echo off)"
+        ui_bot
+    fi
     card="$(client_card "$u" "$p")"
-    ui_val "$G" "$card"
     printf '\033]52;c;%s\a' "$(printf '%s' "$card" | base64 -w0)"   # clipboard, where supported
-    echo
-    ssh_copy_menu
+    pause
 }
 
 ssh_conn_info() {
@@ -3256,36 +3257,25 @@ ssh_conn_info() {
     ui_kv "Direct" "$port"
     ui_kv "WebSocket" "80 · 8080"
     ui_kv "SSL/TLS" "443 · 8443"
-    ui_sec "PAYLOAD (HTTP Injector / Custom)"
-    ui_val "$G" "GET / HTTP/1.1[crlf]Host: ${host}[crlf]Upgrade: websocket[crlf][crlf]"
-    echo
-    ui_val "$G" "GET /ssh-ws HTTP/1.1[crlf]Host: ${host}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
-    ui_sep
-    if tls_up; then
-        ui_row "${G}●${N} 443 SSL/TLS (SNI = ${host}) → SSH directly, no payload needed"
-        ui_row "${G}●${N} 443 SSL/TLS + payload above also works"
-    else
-        ui_row "${Y}▲ Port 443 is closed: no SSL certificate yet (menu → 10 → 1)${N}"
-    fi
+    if tls_up; then ui_kv "SNI" "$host"; else ui_kv "Port 443" "closed (no certificate)"; fi
     ui_bot
+    ui_copyline "PAYLOAD /" "GET / HTTP/1.1[crlf]Host: ${host}[crlf]Upgrade: websocket[crlf][crlf]"
+    ui_copyline "PAYLOAD /ssh-ws" "GET /ssh-ws HTTP/1.1[crlf]Host: ${host}[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
 }
 
 
 udp_menu() {
     local c
     while true; do
-        ui_page "SSH  ›  UDP"
-        ui_top
-        if udp_available; then ui_row "${G}●${N} UDP Custom service: ${W}${UDP_SVC}${N} (active)"
-        else ui_row "${Y}○${N} UDP Custom (DOMAIN:1-65535@user:pass): ${Y}not installed${N}"
-             ui_row "  Install it from the main menu → 6."; fi
-        if systemctl is-active --quiet eyad-udpgw 2>/dev/null; then ui_row "${G}●${N} UDPGW: ${W}127.0.0.1:7300 / 7200 / 7100${N} (active)"
-        else ui_row "${Y}○${N} UDPGW (UDP over SSH): not running"; fi
-        ui_bot; echo
+        ui_page "SSH › UDP"
+        ui_title "STATUS"
+        if udp_available; then ui_check ok "UDP Custom · ${UDP_SVC}"; else ui_check skip "UDP Custom · not installed"; fi
+        if systemctl is-active --quiet eyad-udpgw 2>/dev/null; then ui_check ok "UDPGW · 7300 / 7200 / 7100"; else ui_check skip "UDPGW · stopped"; fi
+        ui_bot
         ui_opts "1:Install / start UDPGW" "2:Stop & remove UDPGW"
         ui_select c
         case "$c" in
-            1) if udpgw_setup; then ok "UDPGW running on 127.0.0.1:7300, 7200, 7100."; else err "UDPGW setup failed."; fi; pause ;;
+            1) if udpgw_setup; then ok "UDPGW running."; else err "UDPGW setup failed."; fi; pause ;;
             2) confirm "Stop and remove UDPGW?" && { systemctl disable --now eyad-udpgw >/dev/null 2>&1; rm -f /etc/systemd/system/eyad-udpgw.service; systemctl daemon-reload; ok "Removed."; }; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
@@ -3337,14 +3327,14 @@ msg_draft_init() {   # make sure a working draft exists (copy of the saved messa
 
 msg_draft_preview() {
     local c; c="$(msg_draft_color)"
-    ui_top; ui_row "${W}PREVIEW${N}  color: ${W}${c}${N}"; ui_sep
-    if [[ -s "$MSG_DIR/draft.txt" ]]; then msg_paint "$c" "$MSG_DIR/draft.txt"; else ui_row "${Y}(empty)${N}"; fi
+    ui_title "DRAFT · NOT SAVED"; ui_kv "Color" "$c"; ui_sep
+    if [[ -s "$MSG_DIR/draft.txt" ]]; then msg_paint "$c" "$MSG_DIR/draft.txt"; else ui_row "${D}empty${N}"; fi
     ui_bot
 }
 
 msg_save() {
     if [[ ! -s "$MSG_DIR/draft.txt" ]]; then
-        if [[ -f "$MSG_DIR/draft.txt" ]]; then err "The message is empty - nothing to save."; else info "No unsaved changes. Use CREATE NEW MESSAGE first."; fi
+        if [[ -f "$MSG_DIR/draft.txt" ]]; then err "The message is empty."; else info "No unsaved changes."; fi
         return 1
     fi
     cp "$MSG_DIR/draft.txt" "$MSG_DIR/ssh_raw.txt"
@@ -3360,21 +3350,21 @@ msg_save() {
 }
 
 msg_colors_pick() {
-    local i n c
-    ui_page "SERVER MESSAGE  ›  CHANGE COLORS"
-    ui_top
+    local i n
+    ui_page "SERVER MESSAGE › COLORS"
+    ui_title "COLORS"
     for i in "${!MSG_COLOR_NAMES[@]}"; do
-        _ui_line "${G}$(printf '%3s' "$((i+1))")${N}${Y} ›${N} \033[${MSG_COLOR_ANSI[$i]}m${MSG_COLOR_NAMES[$i]}\033[0m"
+        _ui_line "${C}$(printf '%3s' "$((i+1))")${N} ${BD}▸${N} \033[${MSG_COLOR_ANSI[$i]}m${MSG_COLOR_NAMES[$i]}\033[0m"
     done
-    ui_bot; echo
+    ui_sep; ui_row "${D}  0 ▸ Back${N}"; ui_bot
     ui_select n
     [[ "$n" == menu ]] && return
     if [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 15 )); then
         msg_draft_init
         echo "${MSG_COLOR_NAMES[$((n-1))]}" > "$MSG_DIR/draft_color"
-        ok "Color set to ${MSG_COLOR_NAMES[$((n-1))]} (not saved yet)."
+        ok "Color: ${MSG_COLOR_NAMES[$((n-1))]}"
     else
-        warn "Invalid number - color unchanged."
+        warn "Invalid number."
     fi
 }
 
@@ -3411,16 +3401,15 @@ msg_edit_text() {   # line editor for the draft
 msg_review() {   # SAVE / CHANGE COLORS / EDIT / CANCEL
     local c
     while true; do
-        ui_page "SERVER MESSAGE  ›  REVIEW"
-        msg_draft_preview; echo
-        warn "NOT SAVED yet - choose 1 (SAVE MESSAGE) to keep it."
-        ui_opts "1:SAVE MESSAGE" "2:CHANGE COLORS" "3:EDIT MESSAGE" "4:CANCEL"
+        ui_page "SERVER MESSAGE › REVIEW"
+        msg_draft_preview
+        ui_opts "1:Save message" "2:Change color" "3:Edit message" "4:Discard"
         ui_select c
         case "$c" in
             1) msg_save; pause; return ;;
             2) msg_colors_pick; sleep 1 ;;
             3) msg_edit_text ;;
-            4) if confirm "Discard the unsaved message?"; then rm -f "$MSG_DIR/draft.txt" "$MSG_DIR/draft_color"; info "Cancelled."; pause; return; fi ;;
+            4) if confirm "Discard the unsaved message?"; then rm -f "$MSG_DIR/draft.txt" "$MSG_DIR/draft_color"; ok "Discarded."; pause; return; fi ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
@@ -3445,17 +3434,15 @@ msg_colors_entry() { msg_draft_init; msg_colors_pick; sleep 1; msg_review; }
 
 msg_preview() {
     local l
-    ui_page "SERVER MESSAGE  ›  PREVIEW"
-    info "SAVED message (state: $([[ -f "$MSG_DIR/global_on" ]] && echo ENABLED || echo DISABLED))"
-    if [[ -s "$MSG_DIR/ssh_raw.txt" ]]; then ui_top; ui_row "${W}color: $(msg_saved_color)${N}"; ui_sep; msg_paint "$(msg_saved_color)" "$MSG_DIR/ssh_raw.txt"; ui_bot
-    else warn "No saved message yet."; fi
-    if [[ -s "$MSG_DIR/draft.txt" ]]; then echo; info "UNSAVED draft:"; msg_draft_preview; fi
-    if [[ -s "$MSG_DIR/ssh_default.txt" ]]; then
-        echo; info "Exact text sent to the app (HTML tags are rendered by HTTP Custom):"
-        ui_top; while IFS= read -r l || [[ -n "$l" ]]; do ui_rowr "$l"; done < "$MSG_DIR/ssh_default.txt"; ui_bot
-    fi
-    echo
-    if [[ -s "$MSG_DIR/ssh_raw.txt" ]] && confirm "Test now against the local SSH server?"; then msg_test; return; fi
+    ui_page "SERVER MESSAGE › PREVIEW"
+    ui_title "SAVED"
+    ui_kv "State" "$([[ -f "$MSG_DIR/global_on" ]] && echo enabled || echo disabled)"
+    if [[ -s "$MSG_DIR/ssh_raw.txt" ]]; then ui_kv "Color" "$(msg_saved_color)"; ui_sep; msg_paint "$(msg_saved_color)" "$MSG_DIR/ssh_raw.txt"
+    else ui_row "${D}none${N}"; fi
+    ui_bot
+    [[ -s "$MSG_DIR/draft.txt" ]] && msg_draft_preview
+    [[ -s "$MSG_DIR/ssh_default.txt" ]] && ui_block "SENT TEXT" < "$MSG_DIR/ssh_default.txt"
+    if [[ -s "$MSG_DIR/ssh_raw.txt" ]] && confirm "Test against the local SSH server?"; then msg_test; return; fi
     pause
 }
 
@@ -3481,12 +3468,12 @@ msg_menu() {
     mkdir -p "$MSG_DIR"
     while true; do
         ui_page "SERVER MESSAGE"
-        ui_top
-        ui_row "${Y}Saved  ${N}: $([[ -s "$MSG_DIR/ssh_raw.txt" ]] && echo "${G}yes${N} (color $(msg_saved_color))" || echo "${Y}no${N}")"
-        ui_row "${Y}State  ${N}: $([[ -f "$MSG_DIR/global_on" && -s "$MSG_DIR/ssh_raw.txt" ]] && echo "${G}ENABLED${N}" || echo "${Y}disabled${N}")"
-        ui_row "${Y}Draft  ${N}: $([[ -s "$MSG_DIR/draft.txt" ]] && echo "${Y}unsaved changes${N}" || echo "none")"
-        ui_bot; echo
-        ui_opts "1:CREATE NEW MESSAGE" "2:EDIT MESSAGE" "3:CHANGE COLORS" "4:PREVIEW MESSAGE" "5:SAVE MESSAGE" "6:DELETE MESSAGE" "7:ENABLE / DISABLE"
+        ui_title "STATUS"
+        ui_kv "Saved" "$([[ -s "$MSG_DIR/ssh_raw.txt" ]] && echo "yes ($(msg_saved_color))" || echo no)"
+        ui_kv "State" "$([[ -f "$MSG_DIR/global_on" && -s "$MSG_DIR/ssh_raw.txt" ]] && echo enabled || echo disabled)"
+        ui_kv "Draft" "$([[ -s "$MSG_DIR/draft.txt" ]] && echo unsaved || echo none)"
+        ui_bot
+        ui_opts "1:New message" "2:Edit message" "3:Change color" "4:Preview" "5:Save" "6:Delete" "7:Enable / Disable"
         ui_select c
         case "$c" in
             1) msg_create_new ;;
@@ -3545,8 +3532,8 @@ xray_menu() {   # proto label
             1) xray_create "$proto" "$label" ;;
             2) xray_delete "$proto" "$label" ;;
             3) ui_page "$T MANAGER › USERS"; xray_status_list "$proto" "$label" all; pause ;;
-            4) ui_page "$T MANAGER › ACTIVE"; xray_status_list "$proto" "$label" active
-               ui_page "$T MANAGER › EXPIRED"; xray_status_list "$proto" "$label" expired; pause ;;
+            4) ui_page "$T MANAGER › ACTIVE / EXPIRED"; ui_head "ACTIVE"; xray_status_list "$proto" "$label" active
+               ui_head "EXPIRED"; xray_status_list "$proto" "$label" expired; pause ;;
             5) xray_edit_user "$proto" "$label" ;;
             6) xray_suspend "$proto" "$label" ;;
             7) xray_show "$proto" "$label" ;;
@@ -3610,19 +3597,19 @@ security_menu() {
 sec_f2b() {
     local c ip mr bt
     while true; do
-        ui_page "SECURITY  ›  FAIL2BAN"
-        ui_top; ui_row "${Y}Status${N} : ${W}$(systemctl is-active fail2ban 2>/dev/null || echo 'not installed')${N}"; ui_bot; echo
-        ui_opts "1:Install / enable (SSH jail)" "2:Status + banned IPs" "3:Unban IP" "4:Ban IP" "5:Change maxretry / bantime" "6:Disable"
+        ui_page "SECURITY › FAIL2BAN"
+        ui_title "STATUS"; ui_kv "Fail2Ban" "$(systemctl is-active fail2ban 2>/dev/null || echo 'not installed')"; ui_bot
+        ui_opts "1:Install / enable" "2:Status + banned IPs" "3:Unban IP" "4:Ban IP" "5:Retry limit / ban time" "6:Disable"
         ui_select c
         case "$c" in
-            1) if f2b_install; then ok "Fail2Ban active (maxretry 5, ban 1h, your IP whitelisted)."; else err "Could not enable Fail2Ban."; fi; pause ;;
-            2) fail2ban-client status sshd 2>&1 | sed 's/^/  /'; pause ;;
-            3) ui_in "IP to unban" ip; fail2ban-client set sshd unbanip "$ip" 2>&1 | sed 's/^/  /'; pause ;;
-            4) ui_in "IP to ban" ip
-               if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then fail2ban-client set sshd banip "$ip" 2>&1 | sed 's/^/  /'; else err "Invalid IP"; fi; pause ;;
-            5) ask_num "maxretry" 5 1 50 || { pause; continue; }; mr="$NUM"
-               ui_in "bantime (e.g. 30m, 1h, 1d) [1h]" bt; bt="${bt:-1h}"
-               [[ "$bt" =~ ^[0-9]+[smhd]$ ]] || { err "Invalid bantime"; pause; continue; }
+            1) if f2b_install; then ok "Fail2Ban active."; else err "Could not enable Fail2Ban."; fi; pause ;;
+            2) fail2ban-client status sshd 2>&1 | ui_block "SSHD JAIL"; pause ;;
+            3) ui_in "IP" ip; fail2ban-client set sshd unbanip "$ip" 2>&1 | ui_block "RESULT"; pause ;;
+            4) ui_in "IP" ip
+               if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then fail2ban-client set sshd banip "$ip" 2>&1 | ui_block "RESULT"; else err "Invalid IP"; fi; pause ;;
+            5) ask_num "Max retry" 5 1 50 || { pause; continue; }; mr="$NUM"
+               ui_in "Ban time [1h]" bt; bt="${bt:-1h}"
+               [[ "$bt" =~ ^[0-9]+[smhd]$ ]] || { err "Invalid ban time"; pause; continue; }
                f2b_install "$mr" "$bt" && ok "Updated."; pause ;;
             6) confirm "Stop and disable Fail2Ban?" && { systemctl disable --now fail2ban >/dev/null 2>&1; ok "Disabled."; }; pause ;;
             menu) return ;;
@@ -3654,8 +3641,8 @@ firewall_menu() {
         ui_opts "1:Status" "2:Rules (numbered)" "3:Open port" "4:Close port" "5:Allow IP" "6:Block IP" "7:Delete rule" "8:Enable / Disable" "9:Listening ports"
         ui_select c
         case "$c" in
-            1) ui_page "FIREWALL  ›  STATUS"; ufw status verbose | sed 's/^/  /'; pause ;;
-            2) ui_page "FIREWALL  ›  RULES"; ufw status numbered | sed 's/^/  /'; pause ;;
+            1) ui_page "FIREWALL › STATUS"; ufw status verbose 2>&1 | ui_block "STATUS"; pause ;;
+            2) ui_page "FIREWALL › RULES"; ufw status numbered 2>&1 | ui_block "RULES"; pause ;;
             3) fw_open ;; 4) fw_close ;; 5) fw_ip allow ;; 6) fw_ip deny ;;
             7) fw_delete ;; 8) fw_toggle ;; 9) sec_ports ;;
             menu) return ;;
@@ -3671,17 +3658,17 @@ logs_menu() {
         ui_opts "1:System logs" "2:SSH logs" "3:Authentication logs" "4:Service errors" "5:Search in logs" "6:Recent events" "7:Live logs" "8:Xray logs" "9:Nginx error log" "10:Installer log"
         ui_select c
         case "$c" in
-            1) log_lines && { echo; journalctl --no-pager -n "$LINES_N" -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            2) log_lines && { echo; journalctl -u ssh -u sshd --no-pager -n "$LINES_N" -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            3) log_lines && { echo; auth_lines | tail -n "$LINES_N" | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            4) ui_page "LOGS  ›  SERVICE ERRORS"; systemctl --failed --no-pager 2>/dev/null | sed 's/^/  /'
-               echo; journalctl -p err --no-pager -n 25 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
+            1) log_box "SYSTEM" journalctl --no-pager -n 500 -o short; pause ;;
+            2) log_box "SSH" journalctl -u ssh -u sshd --no-pager -n 500 -o short; pause ;;
+            3) log_box "AUTH" auth_lines; pause ;;
+            4) ui_page "LOGS › SERVICE ERRORS"; systemctl --failed --no-pager 2>/dev/null | ui_block "FAILED UNITS"
+               journalctl -p err --no-pager -n 25 -o short 2>/dev/null | cut -c1-150 | ui_block "ERRORS"; pause ;;
             5) logs_search ;;
-            6) log_lines && { echo; journalctl --no-pager -n "$LINES_N" -o short-precise 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
+            6) log_box "RECENT" journalctl --no-pager -n 500 -o short-precise; pause ;;
             7) logs_live ;;
-            8) log_lines && { echo; journalctl -u xray --no-pager -n "$LINES_N" -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            9) log_lines && { echo; tail -n "$LINES_N" /var/log/nginx/error.log 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            10) log_lines && { echo; tail -n "$LINES_N" "$LOG_FILE" 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
+            8) log_box "XRAY" journalctl -u xray --no-pager -n 500 -o short; pause ;;
+            9) log_box "NGINX" cat /var/log/nginx/error.log; pause ;;
+            10) log_box "INSTALLER" cat "$LOG_FILE"; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
@@ -3756,9 +3743,9 @@ live_online_menu() {
             ui_row "${C}${n}${N} ${BD}▸${N} ${W}${email}${N}  ${D}${ip}${N}"
         done
         (( ${#x_rows[@]} )) || ui_row "${D}none${N}"
-        ui_bot; echo
-        ui_in "Number to kick (ENTER = refresh)" v
-        [[ "${v,,}" == menu ]] && return
+        ui_sep; ui_row "${D}  0 ▸ Back${N}"; ui_bot
+        ui_in "Kick # [refresh]" v
+        [[ "${v,,}" == menu || "$v" == 0 ]] && return
         [[ -z "$v" ]] && continue
         [[ "$v" =~ ^[0-9]{1,4}$ ]] && (( 10#$v >= 1 && 10#$v <= n )) || { err "Invalid number."; sleep 1; continue; }
         v=$(( 10#$v ))
@@ -3834,20 +3821,20 @@ server_menu() {
 
 brand_menu() {
     local c cur txt
-    ui_page "SERVER & SECURITY  ›  POWERED-BY BANNER"
+    ui_page "SERVER › POWERED-BY BANNER"
     cur="$(get_brand)"
-    ui_top
-    if [[ -n "$cur" ]]; then ui_row "${G}Showing (custom)${N} : ${W}${cur}${N}"
-    else ui_row "${G}Showing (default)${N} : ${W}${OWNER_NAME}${N}"; fi
-    ui_bot; echo
-    ui_opts "1:Set / change (this server only)" "2:Reset to OWNER_NAME"
+    ui_title "BANNER"
+    ui_kv "Source" "$([[ -n "$cur" ]] && echo custom || echo default)"
+    ui_kv "Text" "${cur:-$OWNER_NAME}"
+    ui_bot
+    ui_opts "1:Set / change" "2:Reset to default"
     ui_select c
     case "$c" in
-        1) ui_in "Text to show (e.g. POWERED BY CHANNEL : t.me/yourchannel)" txt
-           [[ -z "${txt//[[:space:]]/}" ]] && { warn "Empty - nothing changed."; pause; return; }
+        1) ui_in "Text" txt
+           [[ -z "${txt//[[:space:]]/}" ]] && { warn "Nothing changed."; pause; return; }
            mkdir -p "$APP_DIR"; printf '%s' "$txt" > "$BRAND_FILE"
-           ok "Saved - applies to new connections right away (no restart needed)." ;;
-        2) rm -f "$BRAND_FILE"; ok "Reset - will show OWNER_NAME (${OWNER_NAME})." ;;
+           ok "Saved." ;;
+        2) rm -f "$BRAND_FILE"; ok "Reset." ;;
         menu) return ;;
         *) warn "Invalid option" ;;
     esac
@@ -3872,13 +3859,14 @@ PEOF
 }
 
 tools_autostart() {
-    ui_page "SERVER & SECURITY  ›  AUTO-OPEN ON LOGIN"
-    if [[ -f "$APP_DIR/.no_autostart" ]]; then
-        info "Auto-open is OFF (type 'menu' to open the panel)."
-        if confirm "Turn it ON?"; then rm -f "$APP_DIR/.no_autostart"; install_autostart; ok "ON - the panel opens after every login."; fi
+    local state=ON
+    ui_page "SERVER › AUTO-OPEN ON LOGIN"
+    [[ -f "$APP_DIR/.no_autostart" ]] && state=OFF
+    ui_title "AUTO-OPEN"; ui_kv "State" "$state"; ui_bot
+    if [[ "$state" == OFF ]]; then
+        if confirm "Turn it ON?"; then rm -f "$APP_DIR/.no_autostart"; install_autostart; ok "ON"; fi
     else
-        info "Auto-open is ON: the panel opens after every login (x leaves to the shell)."
-        if confirm "Turn it OFF?"; then touch "$APP_DIR/.no_autostart"; ok "OFF - type 'menu' to open the panel."; fi
+        if confirm "Turn it OFF?"; then touch "$APP_DIR/.no_autostart"; ok "OFF"; fi
     fi
     pause
 }
@@ -3886,23 +3874,22 @@ tools_autostart() {
 read_multiline() {   # -> REPLY_TEXT   (ENTER on an empty line, or END, finishes)
     local line n=0
     REPLY_TEXT=""
+    ui_title "MESSAGE"; ui_kv "Finish" "empty line"; ui_bot
     while true; do
         read -rp "$(printf '%b' "  ${C}✎${N} ")" line || break
         if [[ -z "$line" || "$line" == "END" ]]; then
-            if (( n == 0 )); then warn "Write your message first, then press ENTER on an EMPTY line."; continue; fi
+            (( n == 0 )) && continue
             break
         fi
         REPLY_TEXT+="$line"$'\n'; n=$((n+1))
-        (( n == 1 )) && info "Add more lines, or press ENTER on an EMPTY line to finish."
     done
 }
 
 msg_create_new() {
     mkdir -p "$MSG_DIR"
-    ui_page "SERVER MESSAGE  ›  CREATE NEW MESSAGE"
-    info "Type or paste your message (Arabic, English, symbols, emoji)."
+    ui_page "SERVER MESSAGE › NEW"
     read_multiline
-    if [[ -z "${REPLY_TEXT//[[:space:]]/}" ]]; then warn "Empty message - nothing created."; pause; return; fi
+    if [[ -z "${REPLY_TEXT//[[:space:]]/}" ]]; then warn "Empty message."; pause; return; fi
     printf '%s' "$REPLY_TEXT" > "$MSG_DIR/draft.txt"
     msg_saved_color > "$MSG_DIR/draft_color"
     msg_review
@@ -4005,7 +3992,6 @@ if not r.get("success"):
     sys.stderr.write("; ".join(str(e.get("message")) for e in r.get("errors",[]))[:300]+"\n"); sys.exit(1)
 print(r["result"]["certificate"].strip())' > "$tmp/crt" 2>"$tmp/err"; then
         warn "Origin CA not issued: $(tail -n1 "$tmp/err")"
-        info "The token needs: Zone > SSL and Certificates > Edit. Using Let's Encrypt instead."
         rm -rf "$tmp"; return 1
     fi
     openssl x509 -noout -in "$tmp/crt" >/dev/null 2>&1 && pem_install "$tmp/crt" "$tmp/key" || { rm -rf "$tmp"; return 1; }
@@ -4015,7 +4001,7 @@ print(r["result"]["certificate"].strip())' > "$tmp/crt" 2>"$tmp/err"; then
     touch "$APP_DIR/.origin_cert"; ssl_retry_off
     echo "$d" > "$DOMAIN_FILE"
     ok "Cloudflare Origin certificate installed for $d and *.$d (15 years)"
-    warn "Only Cloudflare trusts it. With 'DNS only', TLS clients need 'allow insecure'."
+    ui_title "ORIGIN CERTIFICATE"; ui_kv "Trusted by" "Cloudflare only"; ui_kv "DNS only" "needs allow insecure"; ui_bot
     save_on_change_backup
     pem_apply "$d"
     return 0
@@ -4104,13 +4090,11 @@ cf_ask_token() {   # cf_ask_token <name>  -> 0 when connected (CF_ZONE set), 1 w
     [[ -n "$CF_TOKEN" && -n "$CF_ZONE" ]] && return 0
     (( CF_SKIPPED )) && return 1
     echo
-    ui_top
-    ui_row "${W}Optional: automatic DNS with Cloudflare${N}"
-    ui_row "${D}Paste an API token (Zone > DNS > Edit) or press ENTER to skip.${N}"
-    ui_row "${D}Create it: dash.cloudflare.com > Profile > API Tokens > Edit zone DNS${N}"
-    ui_row "${D}For a 15-year Origin certificate also add: Zone > SSL and Certificates > Edit${N}"
+    ui_title "CLOUDFLARE API TOKEN (optional)"
+    ui_kv "DNS" "Zone · DNS · Edit"
+    ui_kv "Origin CA" "Zone · SSL · Edit"
     ui_bot
-    read -rsp "$(printf '%b' "  ${C}›${N} Cloudflare token ${Y}:${N} ")" t; echo
+    ui_secret "Token [skip]" t
     t="${t//[[:space:]]/}"
     if [[ -z "$t" ]]; then CF_SKIPPED=1; return 1; fi
     CF_TOKEN="$t"
@@ -4122,7 +4106,6 @@ cf_ask_token() {   # cf_ask_token <name>  -> 0 when connected (CF_ZONE set), 1 w
     CF_TOKEN=""; CF_ZONE=""; CF_SKIPPED=1
     if (( rc == 2 )); then err "Cloudflare rejected the token (needs Zone Read + DNS Edit)."
     else err "Zone for $1 was not found in this Cloudflare account."; fi
-    info "Continuing with the manual DNS method."
     return 1
 }
 
@@ -4264,27 +4247,25 @@ udpc_uninstall() {
 
 udpc_do_install() {
     local port
-    ui_page "UDP CUSTOM  ›  INSTALL"
-    case "$(uname -m)" in x86_64|amd64) ;; *) err "The UDP Custom binary exists only for x86_64 (this server: $(uname -m))."; pause; return ;; esac
+    ui_page "UDP CUSTOM › INSTALL"
+    case "$(uname -m)" in x86_64|amd64) ;; *) err "UDP Custom is x86_64 only (this server: $(uname -m))."; pause; return ;; esac
     if udp_available && ! udpc_installed; then
-        warn "A UDP Custom service ($UDP_SVC) already exists and is not managed by this panel."
-        confirm "Replace it with the panel-managed one?" || { pause; return; }
+        confirm "Replace the unmanaged $UDP_SVC service?" || { pause; return; }
         [[ "$UDP_SVC" == "udp-custom" ]] || systemctl disable --now "$UDP_SVC" >/dev/null 2>&1
     fi
     udpc_installed && systemctl stop udp-custom >/dev/null 2>&1
-    ui_in "Server UDP port [${UDPC_DEFAULT_PORT}] (press ENTER)" port
+    ui_in "UDP port [${UDPC_DEFAULT_PORT}]" port
     if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
-        [[ -n "$port" ]] && warn "\"$port\" is not a single port - using ${UDPC_DEFAULT_PORT}."
+        [[ -n "$port" ]] && warn "Invalid port: using ${UDPC_DEFAULT_PORT}."
         port="${UDPC_DEFAULT_PORT}"
     fi
     [[ "$port" == 1194 ]] && { err "UDP 1194 is reserved for OpenVPN."; pause; return; }
     if ss -Hulnp "( sport = :$port )" 2>/dev/null | grep -q .; then
-        err "UDP port $port is already in use by another program."; pause; return
+        err "UDP port $port is already in use."; pause; return
     fi
-    echo
     if udpc_install "$port"; then
-        echo; ok "UDP Custom is running on port ${port}/udp."
-        info "Client (HTTP Custom): ${W}$(get_host):1-65535@user:pass${N}  - users are your SSH accounts."
+        ok "UDP Custom running on ${port}/udp."
+        ui_copyline "CLIENT" "$(get_host):1-65535@user:pass"
     fi
     pause
 }
@@ -4306,8 +4287,8 @@ udpc_do_exclude() {
     local cur v p bad=0 clean=""
     udpc_installed || { err "UDP Custom is not installed."; pause; return; }
     cur="$(cat "$UDPC_EXCL_FILE" 2>/dev/null)"
-    info "Always excluded: 53, 5300, 1194. Extra: ${W}${cur:-none}${N}"
-    ui_in "Extra ports, comma separated (empty = none)" v
+    ui_title "EXCLUDED PORTS"; ui_kv "Fixed" "53, 5300, 1194"; ui_kv "Extra" "${cur:-none}"; ui_bot
+    ui_in "Extra ports (comma) [none]" v
     for p in ${v//,/ }; do
         valid_port "$p" || { bad=1; break; }
         clean+="${clean:+,}$p"
@@ -4315,23 +4296,22 @@ udpc_do_exclude() {
     (( bad )) && { err "Invalid port list."; pause; return; }
     printf '%s' "$clean" > "$UDPC_EXCL_FILE"
     udpc_write_unit
-    if udpc_start; then ok "Excluded ports: $(udpc_exclude_list)"; else err "Service failed to restart."; fi
+    if udpc_start; then ok "Excluded: $(udpc_exclude_list)"; else err "Service failed to restart."; fi
     pause
 }
 
 udpc_do_url() {
     local u tmp size
-    ui_page "UDP CUSTOM  ›  DOWNLOAD URL"
-    info "Current: ${W}$(head -1 "$UDPC_URL_FILE" 2>/dev/null || echo 'built-in mirrors')${N}"
-    info "Direct linux-amd64 binary link (empty = built-in mirrors)."
-    ui_in "URL" u
-    if [[ -z "$u" ]]; then rm -f "$UDPC_URL_FILE"; ok "Using the built-in mirrors."; pause; return; fi
+    ui_page "UDP CUSTOM › DOWNLOAD URL"
+    ui_title "SOURCE"; ui_kv "URL" "$(head -1 "$UDPC_URL_FILE" 2>/dev/null || echo 'built-in mirrors')"; ui_bot
+    ui_in "URL [built-in]" u
+    if [[ -z "$u" ]]; then rm -f "$UDPC_URL_FILE"; ok "Using built-in mirrors."; pause; return; fi
     [[ "$u" =~ ^https?://[^[:space:]]+$ ]] || { err "Invalid URL."; pause; return; }
     mkdir -p "$UDPC_DIR"; tmp="$UDPC_DIR/.test.tmp"
     if curl -fsSL --max-time 120 -o "$tmp" "$u" && elf_ok "$tmp" && size="$(stat -c %s "$tmp")" && (( size > 200000 )); then
-        printf '%s' "$u" > "$UDPC_URL_FILE"; ok "URL saved (valid Linux binary)."
+        printf '%s' "$u" > "$UDPC_URL_FILE"; ok "URL saved."
     else
-        err "That link is not a valid Linux binary. Nothing changed."
+        err "Not a valid Linux binary. Nothing changed."
     fi
     rm -f "$tmp"; pause
 }
@@ -4340,18 +4320,17 @@ udpc_menu() {
     local c
     while true; do
         ui_page "UDP CUSTOM"
-        ui_top
+        ui_title "STATUS"
         if udpc_installed; then
-            if udpc_running; then ui_row "${G}● RUNNING${N}   port ${W}$(udpc_port)/udp${N}"
-            else ui_row "${R}● STOPPED${N}   (installed)"; fi
-            ui_row "${D}Excluded${N} ${W}$(udpc_exclude_list)${N}"
-            ui_row "${D}Client  ${N} ${G}$(get_host):1-65535@user:pass${N}"
+            if udpc_running; then ui_check ok "running · $(udpc_port)/udp"; else ui_check fail "stopped"; fi
+            ui_kv "Excluded" "$(udpc_exclude_list)"
+            ui_kv "Client" "$(get_host):1-65535@user:pass"
         elif udp_available; then
-            ui_row "${Y}● External service${N}  ${W}${UDP_SVC}${N} is running (not managed here)"
+            ui_check warn "external service: ${UDP_SVC}"
         else
-            ui_row "${D}○ Not installed${N}"
+            ui_check skip "not installed"
         fi
-        ui_bot; echo
+        ui_bot
         ui_opts "1:Install / Reinstall" "2:Restart" "3:Stop" "4:Change port" "5:Excluded ports" "6:Download URL" "7:Logs" "8:Uninstall"
         ui_select c
         case "$c" in
@@ -4361,7 +4340,7 @@ udpc_menu() {
             4) udpc_do_port ;;
             5) udpc_do_exclude ;;
             6) udpc_do_url ;;
-            7) ui_page "UDP CUSTOM  ›  LOGS"; journalctl -u udp-custom --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
+            7) ui_page "UDP CUSTOM › LOGS"; journalctl -u udp-custom --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | ui_block "LOG"; pause ;;
             8) if confirm "Remove UDP Custom completely?"; then udpc_uninstall; ok "Removed."; fi; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
@@ -4539,27 +4518,22 @@ sdns_dns_check() {   # sdns_dns_check <tunnel-domain> <ns-host>   (warnings only
 }
 
 sdns_records_box() {   # sdns_records_box <tunnel-domain> <ns-host>
-    ui_title "CREATE THESE 2 DNS RECORDS"
-    ui_row "${D}Cloudflare: \"DNS only\", never proxied${N}"
-    ui_sec "A record: name, then value"
-    ui_val "$W" "$2"
-    ui_val "$G" "$(get_ip)"
-    ui_sec "NS record: name, then value"
-    ui_val "$W" "$1"
-    ui_val "$G" "$2"
+    ui_title "DNS RECORDS (DNS only)"
+    ui_kv "A name" "$2"
+    ui_kv "A value" "$(get_ip)"
+    ui_blank
+    ui_kv "NS name" "$1"
+    ui_kv "NS value" "$2"
     ui_bot
 }
 
 sdns_show_info() {
-    ui_title "SLOWDNS CLIENT SETTINGS"
-    ui_row "${D}NS DOMAIN${N}"
-    ui_val "$G" "$(sdns_ns)"
-    ui_row "${D}PUBLIC KEY${N}"
-    ui_val "$G" "$(sdns_pub)"
-    ui_sep
+    ui_title "SLOWDNS CLIENT"
     ui_kv "DNS" "8.8.8.8 / 1.1.1.1"
-    ui_kv "Login" "any SSH account"
+    ui_kv "Login" "SSH account"
     ui_bot
+    ui_copyline "NS DOMAIN" "$(sdns_ns)"
+    ui_copyline "PUBLIC KEY" "$(sdns_pub)"
 }
 
 sdns_auto_install() {   # sdns_auto_install <main-domain>  -> tunnel t.<domain>, name-server tns.<domain>
@@ -4576,63 +4550,51 @@ sdns_auto_install() {   # sdns_auto_install <main-domain>  -> tunnel t.<domain>,
 }
 
 sdns_do_install() {
-    local ns host root def
-    ui_page "SLOWDNS  ›  SETUP"
-    ui_top
-    ui_row "SlowDNS needs a domain you control and two DNS records."
-    ui_row "${D}Example: tunnel domain ${W}t.example.com${D}, name-server host ${W}tns.example.com${N}"
-    ui_bot; echo
+    local ns host root def dd def_ns=""
+    ui_page "SLOWDNS › SETUP"
     if sdns_installed; then
-        warn "SlowDNS is already installed (NS: $(sdns_ns))."
-        confirm "Reinstall / change the domain? (the public key is kept)" || { pause; return; }
+        confirm "Reinstall / change domain ($(sdns_ns))? Key is kept." || return
     fi
-    local dd def_ns; dd="$(get_domain)"; def_ns=""; [[ -n "$dd" ]] && def_ns="t.${dd}"
-    ui_top
-    ui_row "${R}Do NOT use your main domain${N} ${D}(${dd:-vpn.example.com})${N} - the tunnel needs its own sub-domain."
-    ui_bot
+    dd="$(get_domain)"; [[ -n "$dd" ]] && def_ns="t.${dd}"
     ui_in "Tunnel domain${def_ns:+ [$def_ns]}" ns
     ns="$(clean_domain "${ns:-$def_ns}")"
     valid_domain "$ns" || { err "Invalid domain."; pause; return; }
     if [[ -n "$dd" && ( "$ns" == "$dd" || "$dd" == *".$ns" ) ]]; then
-        err "The tunnel domain must be a NEW sub-domain, e.g. ${W}t.${dd}${N}"
-        info "Using $ns would send ALL its traffic to the DNS tunnel and break your VPN domain."
+        err "Tunnel domain must be a new sub-domain, e.g. t.${dd}"
         pause; return
     fi
     root="${ns#*.}"; def="tns.${root}"
-    ui_in "Name-server host [$def]" host
+    ui_in "NS host [$def]" host
     host="${host:-$def}"; host="${host,,}"; host="${host// /}"
     valid_domain "$host" || { err "Invalid host name."; pause; return; }
     if [[ "$host" == *".$ns" || "$host" == "$ns" ]]; then
-        err "The name-server host must NOT be inside the tunnel domain."; pause; return
+        err "NS host must not be inside the tunnel domain."; pause; return
     fi
-    echo
     if cf_ask_token "$ns" && run_step "Creating DNS records in Cloudflare" cf_setup_slowdns "$ns" "$host"; then
         :
     else
-        sdns_records_box "$ns" "$host"; echo
+        sdns_records_box "$ns" "$host"
         confirm "Continue with the installation?" || { pause; return; }
     fi
-    echo
     if ss -Hulnp "( sport = :53 )" 2>/dev/null | grep -vE '127\.0\.0\.(53|54)' | grep -q .; then
-        warn "Another program listens on public UDP 53 - it will lose external queries (the redirect takes priority)."
+        warn "Another program on public UDP 53 will lose external queries."
     fi
     : >> "$LOG_FILE"; mkdir -p "$SDNS_DIR"; chmod 755 "$SDNS_DIR"
     if ! sdns_bin_works "$SDNS_BIN"; then
         rm -f "$SDNS_BIN"
-        info "Building dnstt-server (Go toolchain + source) - 1 to 3 minutes."
-        run_step "Getting dnstt-server" sdns_get_binary || { err "Could not get dnstt-server. See $LOG_FILE"; pause; return; }
+        run_step "Getting dnstt-server (1-3 min)" sdns_get_binary || { err "Could not get dnstt-server. See $LOG_FILE"; pause; return; }
     fi
     if [[ ! -s "$SDNS_KEY" || ! -s "$SDNS_PUB" ]]; then
-        run_step "Generating key pair" sdns_gen_keys || { err "Key generation failed:"; tail -n 5 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; pause; return; }
+        run_step "Generating key pair" sdns_gen_keys || { err "Key generation failed."; tail -n 5 "$LOG_FILE" | ui_block "LOG"; pause; return; }
     fi
     printf '%s' "$ns" > "$SDNS_NS_FILE"; printf '%s' "$host" > "$SDNS_HOST_FILE"
     backup_mark_dirty
     run_step "Writing services (dnstt + 53→${SDNS_PORT} NAT)" sdns_write_units "$ns" || { pause; return; }
     run_step "Opening firewall (UDP 53 / ${SDNS_PORT})" sdns_firewall open || true
-    run_step "Starting SlowDNS" sdns_start || { err "Service failed:"; journalctl -u eyad-slowdns --no-pager -n 8 2>/dev/null | sed 's/^/    /'; pause; return; }
-    echo; ok "SlowDNS is running."; echo
-    sdns_show_info; echo
-    sdns_dns_check "$ns" "$host" || info "DNS changes can take a few minutes - re-check with option 5."
+    run_step "Starting SlowDNS" sdns_start || { err "Service failed."; journalctl -u eyad-slowdns --no-pager -n 8 2>/dev/null | ui_block "LOG"; pause; return; }
+    ok "SlowDNS is running."
+    sdns_show_info
+    sdns_dns_check "$ns" "$host"
     pause
 }
 
@@ -4653,33 +4615,31 @@ sdns_menu() {
     local c u
     while true; do
         ui_page "SLOWDNS"
-        ui_top
+        ui_title "STATUS"
         if sdns_installed; then
-            if sdns_running; then ui_row "${G}● RUNNING${N}   ${W}$(sdns_ns)${N}  →  SSH :$(ssh_port_now)"
-            else ui_row "${R}● STOPPED${N}   (installed)"; fi
-            ui_row "${D}NS host   ${N} ${W}$(sdns_nshost)${N}"
-            ui_row "${D}Public key${N}"
-            ui_val "$G" "$(sdns_pub)"
+            if sdns_running; then ui_check ok "running → SSH :$(ssh_port_now)"; else ui_check fail "stopped"; fi
+            ui_kv "Tunnel" "$(sdns_ns)"
+            ui_kv "NS host" "$(sdns_nshost)"
         else
-            ui_row "${D}○ Not installed${N}"
+            ui_check skip "not installed"
         fi
-        ui_bot; echo
+        ui_bot
         ui_opts "1:Install / Change domain" "2:Show client info" "3:Restart" "4:Stop" "5:Check DNS records" "6:Prebuilt binary URL" "7:Logs" "8:Uninstall"
         ui_select c
         case "$c" in
             1) sdns_do_install ;;
-            2) if sdns_installed; then echo; sdns_show_info; else err "Not installed."; fi; pause ;;
+            2) if sdns_installed; then ui_page "SLOWDNS › CLIENT"; sdns_show_info; else err "Not installed."; fi; pause ;;
             3) if sdns_installed; then if sdns_start; then ok "Restarted."; else err "Failed to start."; fi; else err "Not installed."; fi; pause ;;
             4) if sdns_installed; then systemctl stop eyad-slowdns && ok "Stopped."; else err "Not installed."; fi; pause ;;
-            5) if sdns_installed; then echo; sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"; echo; sdns_dns_check "$(sdns_ns)" "$(sdns_nshost)"; else err "Not installed."; fi; pause ;;
-            6) ui_page "SLOWDNS  ›  PREBUILT BINARY"
-               ui_in "URL (empty = build from source)" u
+            5) if sdns_installed; then ui_page "SLOWDNS › DNS CHECK"; sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"; sdns_dns_check "$(sdns_ns)" "$(sdns_nshost)"; else err "Not installed."; fi; pause ;;
+            6) ui_page "SLOWDNS › PREBUILT BINARY"
+               ui_in "URL [build from source]" u
                mkdir -p "$SDNS_DIR"
                if [[ -z "$u" ]]; then rm -f "$SDNS_BINURL_FILE"; ok "Will build from source."
-               elif [[ "$u" =~ ^https?://[^[:space:]]+$ ]]; then printf '%s' "$u" > "$SDNS_BINURL_FILE"; ok "Saved (used on the next install)."
+               elif [[ "$u" =~ ^https?://[^[:space:]]+$ ]]; then printf '%s' "$u" > "$SDNS_BINURL_FILE"; ok "Saved."
                else err "Invalid URL."; fi
                pause ;;
-            7) ui_page "SLOWDNS  ›  LOGS"; journalctl -u eyad-slowdns --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
+            7) ui_page "SLOWDNS › LOGS"; journalctl -u eyad-slowdns --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | ui_block "LOG"; pause ;;
             8) if confirm "Remove SlowDNS completely (keys included)?"; then sdns_do_uninstall; ok "Removed."; fi; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
@@ -5211,7 +5171,7 @@ ovpn_remove_services() {
 # ----------------------------------- MENU -----------------------------------
 ovpn_ask_scramble_key() {   # ovpn_ask_scramble_key <default> -> OVPN_NEW_KEY
     local v
-    ui_in "Scramble Key [ENTER = $1]" v
+    ui_in "Scramble key [$1]" v
     v="${v:-$1}"
     ovpn_valid_key "$v" || { err "Invalid key (8-64: A-Z a-z 0-9 . _ ~ ! @ % ^ + = : -)."; return 1; }
     OVPN_NEW_KEY="$v"
@@ -5219,29 +5179,29 @@ ovpn_ask_scramble_key() {   # ovpn_ask_scramble_key <default> -> OVPN_NEW_KEY
 
 ovpn_do_install() {
     local key p
-    ui_page "OPENVPN  ›  INSTALL"
-    [[ -c /dev/net/tun ]] || { err "TUN device is not available. Enable it at your VPS provider."; pause; return; }
+    ui_page "OPENVPN › INSTALL"
+    [[ -c /dev/net/tun ]] || { err "TUN device is not available."; pause; return; }
     if ovpn_installed; then
         confirm "Reinstall / upgrade OpenVPN? (keys are kept)" || return
     fi
     for p in u t; do
         if ss -H${p}lnp "( sport = :$OVPN_PORT )" 2>/dev/null | grep -v openvpn | grep -q .; then
-            err "Port $OVPN_PORT is already used by another program."; pause; return
+            err "Port $OVPN_PORT is already in use."; pause; return
         fi
     done
-    warn "Scramble on: official OpenVPN apps cannot connect."
+    ui_title "BUILD"; ui_kv "Port" "$OVPN_PORT udp + tcp"; ui_kv "Clients" "XOR-patched apps only"; ui_bot
     key="$(ovpn_key)"; ovpn_valid_key "$key" || key="$(ovpn_rand_key)"
     ovpn_ask_scramble_key "$key" || { pause; return; }
     : >> "$LOG_FILE"; STEP_T=0
     exec 7>"$PRO_LOCK"; flock -w 120 7        # keep the watchdog out while switching
     if ovpn_apply "$(ovpn_mode)" "$OVPN_NEW_KEY"; then
-        echo; ok "OpenVPN $(cat "$OVPN_LIB/version" 2>/dev/null) is running  (UDP $OVPN_PORT + TCP $OVPN_PORT)."
-        ovpn_stock && warn "Scramble OFF: the XOR build failed, Ubuntu's OpenVPN is in use. See $LOG_FILE"
-        info "Scramble: ${W}$(ovpn_scramble_line | grep . || echo off)${N}"
-        info "Client files: ${W}$(ovpn_client_file udp)${N}"
-        info "              ${W}$(ovpn_client_file tcp)${N}"
+        ok "OpenVPN $(cat "$OVPN_LIB/version" 2>/dev/null) is running."
+        ovpn_stock && warn "Scramble OFF: XOR build failed, Ubuntu's OpenVPN in use. See $LOG_FILE"
+        ui_title "RESULT"; ui_kv "Scramble" "$(ovpn_scramble_line | grep . || echo off)"; ui_bot
+        ui_copyline "UDP FILE" "$(ovpn_client_file udp)"
+        ui_copyline "TCP FILE" "$(ovpn_client_file tcp)"
     else
-        err "Installation failed - previous state restored. See $LOG_FILE"; tail -n 6 "$LOG_FILE" | cut -c1-110
+        err "Failed - previous state restored."; tail -n 6 "$LOG_FILE" | ui_block "LOG"
     fi
     exec 7>&-
     pause
@@ -5260,10 +5220,10 @@ ovpn_set_scramble() {   # ovpn_set_scramble <mode> <key> : both instances + clie
 
 ovpn_do_scramble() {
     local c mode key
-    ui_page "OPENVPN  ›  SCRAMBLE"
-    ovpn_modern || { err "Run option 1 first (install / upgrade)."; pause; return; }
-    ovpn_stock && { err "Stock OpenVPN has no scramble. Run option 1 to retry the XOR build."; pause; return; }
-    info "Current: ${W}$(ovpn_scramble_line | grep . || echo off)${N}"
+    ui_page "OPENVPN › SCRAMBLE"
+    ovpn_modern || { err "Run option 1 first."; pause; return; }
+    ovpn_stock && { err "Stock OpenVPN has no scramble. Run option 1."; pause; return; }
+    ui_title "CURRENT"; ui_kv "Scramble" "$(ovpn_scramble_line | grep . || echo off)"; ui_bot
     ui_opts "1:obfuscate" "2:xormask" "3:xorptrpos" "4:reverse" "5:off"
     ui_select c
     case "$c" in 1) mode=obfuscate ;; 2) mode=xormask ;; 3) mode=xorptrpos ;; 4) mode=reverse ;; 5) mode=off ;; *) return ;; esac
@@ -5273,11 +5233,10 @@ ovpn_do_scramble() {
         ovpn_ask_scramble_key "$key" || { pause; return; }
         key="$OVPN_NEW_KEY"
     fi
-    warn "All clients are disconnected and need the new .ovpn file."
-    confirm "Apply?" || return
+    confirm "Apply? All clients disconnect and need the new file." || return
     : >> "$LOG_FILE"
     exec 7>"$PRO_LOCK"; flock -w 120 7
-    if ovpn_set_scramble "$mode" "$key"; then ok "Applied to UDP and TCP; client files regenerated."
+    if ovpn_set_scramble "$mode" "$key"; then ok "Applied; client files regenerated."
     else err "Failed - previous settings restored. See $LOG_FILE"; fi
     exec 7>&-
     pause
@@ -5285,7 +5244,7 @@ ovpn_do_scramble() {
 
 ovpn_do_download() {
     local c f port tok
-    ui_page "OPENVPN  ›  CLIENT FILE"
+    ui_page "OPENVPN › CLIENT FILE"
     ovpn_installed || { err "OpenVPN is not installed."; pause; return; }
     ui_opts "1:UDP file" "2:TCP file"
     ui_select c
@@ -5295,13 +5254,14 @@ ovpn_do_download() {
         f="$(ovpn_client_file "$c")"
     else
         f="$EXPORT_DIR/eyad-$c.ovpn"
-        [[ -f "$f" ]] || { err "No client file. Run option 1 to upgrade."; pause; return; }
+        [[ -f "$f" ]] || { err "No client file. Run option 1."; pause; return; }
     fi
-    echo -e "\n  ${Y}Safest (from your PC/Termux):${N}\n  ${G}scp root@$(get_ip):$f .${N}\n"
-    if confirm "Create a one-time download link (5 min, plain HTTP, not encrypted)?"; then
+    ui_copyline "SCP" "scp root@$(get_ip):$f ."
+    echo
+    if confirm "Open a one-time download link (5 min, plain HTTP, not encrypted)?"; then
         port=$((RANDOM % 40000 + 20000)); tok="$(tr -d '-' < /proc/sys/kernel/random/uuid)"
         ufw allow "${port}/tcp" >/dev/null 2>&1
-        echo -e "\n  ${G}http://$(get_ip):${port}/${tok}${N}"
+        ui_copyline "ONE-TIME LINK" "http://$(get_ip):${port}/${tok}"
         serve_once "$f" "$port" "$tok" 300
         ufw --force delete allow "${port}/tcp" >/dev/null 2>&1
         ok "Link closed."
@@ -5313,30 +5273,29 @@ ovpn_menu() {
     local c p
     while true; do
         ui_page "OPENVPN"
-        ui_top
+        ui_title "STATUS"
         if ovpn_installed; then
             for p in udp tcp; do
-                if ovpn_running "$p"; then ui_row "${G}● RUNNING${N}   ${W}$(ovpn_port "$p")/$p${N}"
-                else ui_row "${R}● STOPPED${N}   $(ovpn_port "$p")/$p"; fi
+                if ovpn_running "$p"; then ui_check ok "running · $(ovpn_port "$p")/$p"; else ui_check fail "stopped · $(ovpn_port "$p")/$p"; fi
             done
-            if ovpn_stock; then ui_row "${D}Scramble${N}  ${Y}off (stock build, run 1 to retry XOR)${N}"
-            elif ovpn_modern; then ui_row "${D}Scramble${N}  ${W}$(ovpn_mode)${N}"
-            else ui_row "${Y}Old setup: run 1 to upgrade${N}"; fi
+            if ovpn_stock; then ui_kv "Scramble" "off (stock build)"
+            elif ovpn_modern; then ui_kv "Scramble" "$(ovpn_mode)"
+            else ui_kv "Setup" "old: upgrade with 1"; fi
         else
-            ui_row "${D}○ Not installed${N}"
+            ui_check skip "not installed"
         fi
-        ui_bot; echo
-        ui_opts "1:Install / Reinstall" "2:Client file" "3:Restart" "4:Stop" "5:Logs" "6:Uninstall" "7:Scramble mode/key"
+        ui_bot
+        ui_opts "1:Install / Reinstall" "2:Client file" "3:Restart" "4:Stop" "5:Logs" "6:Uninstall" "7:Scramble mode / key"
         ui_select c
         case "$c" in
             1) ovpn_do_install ;;
             2) ovpn_do_download ;;
             3) if ovpn_installed; then if ovpn_start >>"$LOG_FILE" 2>&1 && systemctl restart eyad-openvpn-nat; then ok "Restarted."; else err "Failed to start."; fi; else err "Not installed."; fi; pause ;;
-            4) if ovpn_installed; then systemctl disable --now "$(ovpn_unit udp)" "$(ovpn_unit tcp)" >/dev/null 2>&1 && ok "Stopped (option 3 starts it again)."; else err "Not installed."; fi; pause ;;
-            5) ui_page "OPENVPN  ›  LOGS"; journalctl -u "$(ovpn_unit udp)" -u "$(ovpn_unit tcp)" --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
+            4) if ovpn_installed; then systemctl disable --now "$(ovpn_unit udp)" "$(ovpn_unit tcp)" >/dev/null 2>&1 && ok "Stopped."; else err "Not installed."; fi; pause ;;
+            5) ui_page "OPENVPN › LOGS"; journalctl -u "$(ovpn_unit udp)" -u "$(ovpn_unit tcp)" --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | ui_block "LOG"; pause ;;
             6) if confirm "Remove OpenVPN?"; then
                    ovpn_remove_services
-                   confirm "Delete the keys too? (old client files will stop working)" && rm -rf "$OVPN_PKI"
+                   confirm "Delete the keys too? (old client files stop working)" && rm -rf "$OVPN_PKI"
                    backup_mark_dirty
                    ok "Removed."
                fi; pause ;;
@@ -5416,32 +5375,36 @@ $(date '+%F %T %Z')"; then ok "Test message delivered."; else err "Telegram: $PR
 
 pro_telegram_setup() {
     local v p1 p2
-    ui_page "PRO TOOLS  ›  TELEGRAM & ENCRYPTION"
+    ui_page "PRO TOOLS › TELEGRAM & ENCRYPTION"
     pro_load_env
-    echo
-    read -rsp "  Bot token   ${BOT_TOKEN:+[saved] }: " v; echo; v="${v:-$BOT_TOKEN}"
-    [[ "$v" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { err "That does not look like a bot token."; pause; return; }
+    ui_title "CURRENT"
+    ui_kv "Bot token" "${BOT_TOKEN:+saved}"
+    ui_kv "Chat ID" "${CHAT_ID:-not set}"
+    ui_kv "Restore key" "$([[ -n "$BACKUP_PASS" ]] && echo saved || echo "not set")"
+    ui_kv "Channel" "${CHANNEL_ID:-none}"
+    ui_bot
+    ui_secret "Bot token${BOT_TOKEN:+ [saved]}" v; v="${v:-$BOT_TOKEN}"
+    [[ "$v" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { err "Invalid bot token."; pause; return; }
     BOT_TOKEN="$v"
     ui_in "Chat ID${CHAT_ID:+ [$CHAT_ID]}" v; v="${v:-$CHAT_ID}"
     [[ "$v" =~ ^(-?[0-9]+|@[A-Za-z0-9_]{4,})$ ]] || { err "Invalid chat ID."; pause; return; }
     CHAT_ID="$v"
-    read -rsp "  Backup password ${BACKUP_PASS:+[saved] }: " p1; echo
+    ui_secret "Backup password${BACKUP_PASS:+ [saved]}" p1
     if [[ -n "$p1" ]]; then
         (( ${#p1} >= 8 )) || { err "Use at least 8 characters."; pause; return; }
-        read -rsp "  Repeat password : " p2; echo
+        ui_secret "Repeat password" p2
         [[ "$p1" == "$p2" ]] || { err "Passwords differ."; pause; return; }
         BACKUP_PASS="$p1"
     fi
     [[ -n "$BACKUP_PASS" ]] || { err "A backup password is required."; pause; return; }
-    ui_in "Public channel for notices (@name or ID, '-' = none)${CHANNEL_ID:+ [$CHANNEL_ID]}" v
+    ui_in "Channel (@name/ID, - none)${CHANNEL_ID:+ [$CHANNEL_ID]}" v
     v="${v:-$CHANNEL_ID}"; [[ "$v" == "-" ]] && v=""
     [[ -z "$v" || "$v" =~ ^(-?[0-9]+|@[A-Za-z0-9_]{4,})$ ]] || { err "Invalid channel."; pause; return; }
     CHANNEL_ID="$v"
     ask_num "Limit grace seconds" "${LIMIT_GRACE:-120}" 0 3600 || { pause; return; }
     LIMIT_GRACE="$NUM"
     pro_save_env
-    ok "Saved to $PRO_ENV (600)."
-    warn "Write the backup password down somewhere else: you need it to restore on a new VPS."
+    ok "Saved. Keep the backup password: a new VPS needs it."
     confirm "Send a test message now?" && pro_test_message
     pause
 }
@@ -5546,14 +5509,14 @@ pro_schedule_write() {  # pro_schedule_write 6|12|24
 pro_backup_menu() {
     local c h
     while true; do
-        ui_page "PRO TOOLS  ›  ENCRYPTED BACKUP"
+        ui_page "PRO TOOLS › ENCRYPTED BACKUP"
         h="$(cat "$APP_DIR/auto_backup_hours" 2>/dev/null)"
-        ui_top; ui_row "Auto-backup : ${W}$([[ -f "$AB_CRON" ]] && echo "every ${h}h" || echo off)${N}"; ui_bot; echo
+        ui_title "SCHEDULE"; ui_kv "Auto-backup" "$([[ -f "$AB_CRON" ]] && echo "every ${h}h" || echo off)"; ui_bot
         ui_opts "1:Backup + send now" "2:Every 6 hours" "3:Every 12 hours" "4:Every 24 hours" "5:Turn schedule off"
         ui_select c
         case "$c" in
-            1) if pro_send_backup; then ok "Sent to Telegram: $PRO_LAST"; [[ -n "$PRO_TOKEN" ]] && { info "Migration token (keep it private):"; echo "  $PRO_TOKEN"; }; else err "$PRO_TG_ERR"; fi; pause ;;
-            2|3|4) if ! pro_tg_ready || [[ -z "$BACKUP_PASS" ]]; then err "Configure Telegram first (PRO TOOLS -> 1)."
+            1) if pro_send_backup; then ok "Sent to Telegram."; ui_copyline "FILE" "$PRO_LAST"; [[ -n "$PRO_TOKEN" ]] && ui_copyline "MIGRATION TOKEN (private)" "$PRO_TOKEN"; else err "$PRO_TG_ERR"; fi; pause ;;
+            2|3|4) if ! pro_tg_ready || [[ -z "$BACKUP_PASS" ]]; then err "Configure Telegram first (PRO TOOLS → 1)."
                    else
                        case "$c" in 2) h=6 ;; 3) h=12 ;; *) h=24 ;; esac
                        if pro_schedule_write "$h"; then ok "Auto-backup every ${h}h."; else err "Could not set the schedule."; fi
@@ -5680,9 +5643,10 @@ pro_restore() {     # pro_restore [file]
     ui_page "PRO TOOLS  ›  MIGRATE / RESTORE"
     if [[ -z "$f" ]]; then
         mapfile -t list < <(ls -1t "$PRO_DIR"/*.enc 2>/dev/null)
-        for i in "${!list[@]}"; do printf "  ${G}%2s) %s${N}  ${D}%s${N}\n" "$((i+1))" "${list[$i]}" "$(du -h "${list[$i]}" | cut -f1)"; done
-        (( ${#list[@]} )) || info "No .enc files in $PRO_DIR (upload one with scp, or type its path)."
-        echo; ui_in "Number or full file path (empty = cancel)" n
+        ui_thead "#" "Encrypted backup" ""
+        for i in "${!list[@]}"; do ui_trow "$((i+1))" "${list[$i]}" "" "$(du -h "${list[$i]}" | cut -f1)"; done
+        ui_tend
+        ui_in "Number or path [cancel]" n
         [[ -z "$n" ]] && return 1
         if [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#list[@]} )); then f="${list[$((n-1))]}"; else f="$n"; fi
     fi
@@ -5691,15 +5655,13 @@ pro_restore() {     # pro_restore [file]
     st="$(mktemp -d)" || return 1
     pro_load_env; pass="${PRO_RESTORE_PASS:-$BACKUP_PASS}"
     if [[ -z "$pass" ]] || ! pro_decrypt "$f" "$st/b.tar.gz" "$pass"; then
-        read -rsp "  Backup password (BACKUP_PASS) : " pass; echo
+        ui_secret "Backup password" pass
         pro_decrypt "$f" "$st/b.tar.gz" "$pass" || { err "Wrong password or damaged file."; rm -rf "$st"; pause; return 1; }
     fi
     if tar -tzf "$st/b.tar.gz" | grep -qE '^/|(^|/)\.\.(/|$)'; then err "Unsafe paths in archive."; rm -rf "$st"; pause; return 1; fi
     mkdir "$st/x" && tar -xzf "$st/b.tar.gz" -C "$st/x" || { err "Cannot unpack."; rm -rf "$st"; pause; return 1; }
     [[ -f "$st/x/accounts/passwd" && -d "$st/x/rootfs" ]] || { err "This is not a PRO TOOLS backup."; rm -rf "$st"; pause; return 1; }
-    warn "Only restore your own backups: this creates accounts and overwrites configs as root."
-    warn "If Cloudflare is configured, your domain's DNS is moved to THIS server."
-    confirm "Restore $(basename "$f") on this server?" || { rm -rf "$st"; return 1; }
+    confirm "Restore YOUR backup $(basename "$f")? Overwrites configs as root and moves Cloudflare DNS here." || { rm -rf "$st"; return 1; }
 
     exec 9>"$PRO_LOCK"; flock -w 120 9
     local vps_local; vps_local="$(vps_keep_local)"
@@ -5737,17 +5699,15 @@ pro_restore() {     # pro_restore [file]
 pro_dns_reminder() {
     local d; d="$(get_domain)"
     echo
-    ui_top
-    ui_row "${W}RESTORE FINISHED - ONE LAST STEP${N}"
-    ui_sep
-    (( ${CF_DNS_OK:-0} )) && ui_row "${G}DNS records were updated automatically.${N}"
-    ui_row "Cloudflare A record of ${W}${d:-your domain}${N}  →  ${W}$(get_ip)${N}"
-    ui_row "Keep it ${W}DNS only (grey cloud)${N} for SSH, V2Ray, UDP and SlowDNS."
-    [[ -n "$(sdns_nshost)" ]] && ui_row "Also point ${W}$(sdns_nshost)${N} to the new IP."
-    ui_row "${D}Keep the old VPS running until clients reach the new one.${N}"
-    ui_row "Old VPS: ${W}systemctl disable --now eyadtech-tgbot${N} (one bot, one server)"
-    [[ -d "$APP_DIR/openvpn" ]] && ! ovpn_modern && ui_row "${D}OpenVPN: menu → 8 → 1 to reinstall the service.${N}"
+    ui_title "RESTORE FINISHED"
+    (( ${CF_DNS_OK:-0} )) && ui_check ok "DNS updated automatically"
+    ui_kv "A record" "${d:-your domain}"
+    ui_kv "Value" "$(get_ip)"
+    ui_kv "Proxy" "DNS only"
+    [[ -n "$(sdns_nshost)" ]] && ui_kv "NS host" "$(sdns_nshost)"
+    [[ -d "$APP_DIR/openvpn" ]] && ! ovpn_modern && ui_kv "OpenVPN" "reinstall: 8 → 1"
     ui_bot
+    ui_copyline "RUN ON THE OLD VPS" "systemctl disable --now eyadtech-tgbot"
 }
 
 # ---------------------------------- SSL -------------------------------------
@@ -5802,21 +5762,20 @@ pro_selfsigned() {
 pro_ssl_menu() {
     local c
     while true; do
-        ui_page "PRO TOOLS  ›  LONG-TERM SSL"
-        ui_top
-        ui_row "Daily auto-renew (03:00) : ${W}$([[ -f "$SSL_CRON" ]] && echo on || echo off)${N}"
-        ui_row "Stunnel certificate      : ${W}$([[ -f "$STUNNEL_PEM" ]] && openssl x509 -enddate -noout -in "$STUNNEL_PEM" 2>/dev/null | cut -d= -f2 || echo none)${N}"
-        origin_active && ui_row "${D}Origin certificate mode: Certbot renewal is skipped.${N}"
-        ui_bot; echo
+        ui_page "PRO TOOLS › LONG-TERM SSL"
+        ui_title "STATUS"
+        ui_kv "Auto-renew" "$([[ -f "$SSL_CRON" ]] && echo "on (03:00)" || echo off)"
+        ui_kv "Stunnel" "$([[ -f "$STUNNEL_PEM" ]] && openssl x509 -enddate -noout -in "$STUNNEL_PEM" 2>/dev/null | cut -d= -f2 || echo none)"
+        origin_active && ui_kv "Mode" "Origin CA"
+        ui_bot
         ui_opts "1:Enable daily auto-renew" "2:Test renewal (dry run)" "3:10-year self-signed cert"
         ui_select c
         case "$c" in
-            1) if pro_install_ssl_cron; then ok "Daily renewal at 03:00 with reload hooks."; else err "Could not install."; fi
-               has_tls || warn "No Let's Encrypt certificate yet: menu → 10 → 1."; pause ;;
-            2) certbot renew --dry-run 2>&1 | tail -10 | sed 's/^/  /'; pause ;;
+            1) if pro_install_ssl_cron; then ok "Daily renewal at 03:00."; else err "Could not install."; fi
+               has_tls || warn "No certificate yet: menu → 10 → 1."; pause ;;
+            2) certbot renew --dry-run 2>&1 | tail -10 | ui_block "DRY RUN"; pause ;;
             3) if [[ -f "$STUNNEL_PEM" ]] && ! confirm "Replace the current stunnel.pem?"; then continue; fi
-               if pro_selfsigned; then ok "Created $STUNNEL_PEM (3650 days)."; info "Self-signed: TLS clients that verify certificates will reject it."
-               else err "Failed."; fi; pause ;;
+               if pro_selfsigned; then ok "Created $STUNNEL_PEM (self-signed, 3650 days)."; else err "Failed."; fi; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
@@ -5970,24 +5929,24 @@ pro_watchdog_remove() {
 pro_watchdog_menu() {
     local c s
     while true; do
-        ui_page "PRO TOOLS  ›  24/7 WATCHDOG"
-        ui_top
-        if [[ ! -f "$WD_CRON" ]]; then ui_row "${D}○ Not installed${N}"
-        elif [[ -f "$WD_PAUSE" ]]; then ui_row "${R}● PAUSED${N}"
-        else ui_row "${G}● ACTIVE${N}  ${D}every minute${N}"; fi
-        ui_sep
+        ui_page "PRO TOOLS › 24/7 WATCHDOG"
+        ui_title "STATUS"
+        if [[ ! -f "$WD_CRON" ]]; then ui_check skip "not installed"
+        elif [[ -f "$WD_PAUSE" ]]; then ui_check warn "paused"
+        else ui_check ok "active · every minute"; fi
+        ui_sec "SERVICES"
         for s in $(pro_services); do
-            if pro_healthy "$s"; then ui_row "${C}●${N} $s"; else ui_row "${R}●${N} $s  ${D}$WD_WHY${N}"; fi
+            if pro_healthy "$s"; then ui_check ok "$s"; else ui_check fail "$s · $WD_WHY"; fi
         done
-        ui_bot; echo
+        ui_bot
         ui_opts "1:Install / update" "2:Run check now" "3:Pause / Resume" "4:Show log" "5:Remove"
         ui_select c
         case "$c" in
-            1) if pro_watchdog_install; then ok "Watchdog + auto-heal installed."; pro_tg_ready || warn "No Telegram configured: events are only logged."
+            1) if pro_watchdog_install; then ok "Watchdog installed."; pro_tg_ready || warn "No Telegram: events are only logged."
                else err "Install failed."; fi; pause ;;
             2) pro_watchdog_run; ok "Check finished."; pause ;;
-            3) if [[ -f "$WD_PAUSE" ]]; then rm -f "$WD_PAUSE"; ok "Resumed."; else touch "$WD_PAUSE"; ok "Paused (use this before stopping a service by hand)."; fi; pause ;;
-            4) tail -n 25 "$WD_LOG" 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
+            3) if [[ -f "$WD_PAUSE" ]]; then rm -f "$WD_PAUSE"; ok "Resumed."; else touch "$WD_PAUSE"; ok "Paused."; fi; pause ;;
+            4) tail -n 25 "$WD_LOG" 2>/dev/null | cut -c1-150 | ui_block "WATCHDOG LOG"; pause ;;
             5) confirm "Remove watchdog and auto-heal?" && { pro_watchdog_remove; ok "Removed."; }; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
@@ -6180,26 +6139,25 @@ vps_menu() {            # PRO TOOLS -> 8
     while true; do
         vps_init; vps_load
         exp="$(vps_epoch "$V_EXPIRY")"; left=$(( ${exp:-0} - $(date +%s) ))
-        ui_page "PRO TOOLS  ›  VPS INFO & EXPIRY COUNTDOWN"
-        ui_top
+        ui_page "PRO TOOLS › VPS INFO & EXPIRY"
+        ui_title "VPS"
         ui_kv "Provider" "$V_PROVIDER"
         ui_kv "Price" "$V_COST"
         ui_kv "Expires" "$V_EXPIRY"
         ui_kv "Left" "$(vps_left_text "$left")"
-        [[ "$V_SET" == 1 ]] || ui_row "${Y}Default date: set the real one (option 3)${N}"
-        ui_bot; echo
-        pro_tg_ready || warn "Reminders need Telegram (PRO TOOLS -> 1)."
+        [[ "$V_SET" == 1 ]] || ui_kv "Date" "estimate"
+        pro_tg_ready || ui_kv "Reminders" "off (no Telegram)"
+        ui_bot
         ui_opts "1:Hosting provider" "2:Renewal price" "3:Days left / expiry date"
         ui_select c
         case "$c" in
-            1) ui_in "Provider (Contabo, Hetzner, OVH...)" v; v="$(vps_clean "$v")"; [[ -n "$v" ]] || continue
+            1) ui_in "Provider" v; v="$(vps_clean "$v")"; [[ -n "$v" ]] || continue
                V_PROVIDER="$v" ;;
-            2) ui_in "Monthly price (\$6.99/mo, 70 MAD)" v
+            2) ui_in "Monthly price" v
                # "$" is normal in a price; the file is parsed and never sourced
                v="$(printf '%s' "$v" | tr -d '"\\`[:cntrl:]' | cut -c1-40)"; [[ -n "$v" ]] || continue
                V_COST="$v" ;;
-            3) info "Enter days remaining (e.g. 30), or a date in UTC: YYYY-MM-DD [HH:MM]"
-               ui_in "Days or date" v; [[ -n "$v" ]] || continue
+            3) ui_in "Days or YYYY-MM-DD [HH:MM] UTC" v; [[ -n "$v" ]] || continue
                d=""
                if [[ "$v" =~ ^[0-9]{1,4}$ ]] && (( 10#$v <= 3650 )); then
                    d="$(date -u -d "+$((10#$v)) days" '+%F %H:%M UTC')"
@@ -6348,10 +6306,10 @@ tg_deps() {
 tg_ask_creds() {        # sets BOT_TOKEN and BACKUP_PASS
     local v
     pro_load_env
-    read -rsp "  Bot token (same bot as the old server) ${BOT_TOKEN:+[saved] }: " v; echo
+    ui_secret "Bot token${BOT_TOKEN:+ [saved]}" v
     v="${v//[[:space:]]/}"; BOT_TOKEN="${v:-$BOT_TOKEN}"
     [[ "$BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { err "That does not look like a bot token."; return 1; }
-    read -rsp "  Backup password (BACKUP_PASS) ${BACKUP_PASS:+[saved] }: " v; echo
+    ui_secret "Backup password${BACKUP_PASS:+ [saved]}" v
     BACKUP_PASS="${v:-$BACKUP_PASS}"
     [[ -n "$BACKUP_PASS" ]] || { err "The backup password is required."; return 1; }
 }
@@ -6378,7 +6336,7 @@ tg_restore_legacy() {   # older codes: eyad-migrate://<FILE_ID>  (bot token and 
 
 tg_restore_token() {    # "Restore via eyad-migrate:// token" (also accepts the older codes)
     local code b64 enc pl pass line k v bot="" chat="" fid="" vp="" vc="" ve="" vs=""
-    ui_in "Migration token (eyad-migrate://...)" code
+    ui_in "Migration token" code
     code="${code//[[:space:]]/}"; code="${code#eyad-migrate://}"
     if [[ "$code" != v2.* ]]; then tg_restore_legacy "$code"; return; fi
     b64="${code#v2.}"
@@ -6390,7 +6348,7 @@ tg_restore_token() {    # "Restore via eyad-migrate:// token" (also accepts the 
     if ! printf '%s' "$b64" | base64 -d > "$enc" 2>/dev/null; then
         err "The token is damaged."; rm -f "$enc" "$pl"; pause; return 1
     fi
-    read -rsp "  Backup password (set in PRO TOOLS → 1): " pass; echo
+    ui_secret "Backup password" pass
     if [[ -z "$pass" ]]; then err "The backup password is required."; rm -f "$enc" "$pl"; pause; return 1; fi
     if ! printf '%s\n' "$pass" | openssl enc -d -aes-256-cbc -pbkdf2 -in "$enc" -out "$pl" -pass stdin 2>/dev/null; then
         err "Wrong backup password, or the token is damaged."; rm -f "$enc" "$pl"; pause; return 1
@@ -6427,11 +6385,10 @@ tg_wait_forward() {     # -> TG_ID TG_NAME TG_FROM  (10 minutes, Ctrl+C cancels)
         [[ "$PRO_TG_ERR" == *Conflict* ]] || { err "Telegram: $PRO_TG_ERR"; return 1; }
     fi
     echo
-    ui_top
-    ui_row "${W}NOW: forward the latest .enc backup to your bot${N}"
-    ui_row "${D}(private chat with the bot - forward it even if it is already there)${N}"
+    ui_title "FORWARD THE LATEST .enc TO THE BOT"
+    ui_kv "Chat" "private"
+    ui_kv "Timeout" "10 min (Ctrl+C)"
     ui_bot
-    info "Waiting up to 10 minutes. Ctrl+C cancels."
     end=$(( $(date +%s) + 600 ))
     trap 'stop=1' INT
     while (( stop == 0 && $(date +%s) < end )); do
@@ -6539,13 +6496,13 @@ EG_LOCK="/run/eyadtech-core.lock"            # shared by the menu, cron jobs and
 # ============================================================================
 ask_gb() {   # -> GB
     local v
-    ui_in "Max Data GB [0 = unlimited]" v; v="${v:-0}"
+    ui_in "Data GB [0]" v; v="${v:-0}"
     [[ "$v" =~ ^[0-9]{1,7}$ ]] || { err "Enter a whole number of GB."; return 1; }
     GB=$((10#$v))
 }
 
 quota_hint() {   # <proto> <name>
-    eg quota-over "$1" "$2" >/dev/null 2>&1 && warn "Data quota is used up: PRO TOOLS -> device limits, raise the cap or reset usage."
+    eg quota-over "$1" "$2" >/dev/null 2>&1 && warn "Data quota used up (PRO TOOLS → 7)."
 }
 
 make_eyad_uri() {   # make_eyad_uri <proto> <user> <secret>  -> eyad://<base64 JSON>
@@ -6579,8 +6536,7 @@ print(json.dumps({
 }
 
 print_eyad_uri() {   # <proto> <user> <secret>
-    echo; info "One-click app import (contains the password - share it only with this user):"
-    make_eyad_uri "$1" "$2" "$3"
+    ui_copyline "EYAD APP" "$(make_eyad_uri "$1" "$2" "$3")"
 }
 
 hy_uri() {   # server-wide Hysteria v1 URI (empty when Hysteria is not installed)
@@ -7948,7 +7904,7 @@ pro_limits_menu() {
     local -A cap=()
     local -a rows=()
     while true; do
-        ui_page "PRO TOOLS  ›  DEVICE & DATA LIMITS"
+        ui_page "PRO TOOLS › DEVICE & DATA LIMITS"
         mapfile -t rows < <(eg list)
         cap=()
         while IFS='|' read -r p n gb used; do cap["$p:$n"]="$gb $used"; done < <(eg quota-list)
@@ -7960,16 +7916,15 @@ pro_limits_menu() {
             k="$(awk -v u="$used" 'BEGIN{printf "%.2f", u/1073741824}')/$([[ $gb -gt 0 ]] && echo "$gb" || echo -)"
             ui_trow "$((i+1))" "$n" "$(eg_state_label "$st")" "${p^^} · devices $m · data $k GB"
         done
-        (( ${#rows[@]} )) || info "No accounts yet."
-        echo; ui_in "Number to edit (empty = back)" v
-        [[ -z "$v" || "${v,,}" == menu ]] && return
+        ui_tend
+        ui_in "Number [back]" v
+        [[ -z "$v" || "${v,,}" == menu || "$v" == 0 ]] && return
         [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 1 && v <= ${#rows[@]} )) || { err "Invalid number."; sleep 1; continue; }
         IFS='|' read -r p n m st <<< "${rows[$((v-1))]}"
-        info "0 = unlimited"
-        ask_num "Max simultaneous devices" "${m/no limit/0}" 0 100 || { pause; continue; }
+        ask_num "Devices" "${m/no limit/0}" 0 100 || { pause; continue; }
         if eg limit-set "$p" "$n" "$NUM"; then ok "Saved for $n."; else err "Could not save."; fi
         read -r cur _ <<< "${cap[$p:$n]:-0 0}"
-        ask_num "Max Data GB (0 = unlimited)" "$cur" 0 9999999 || { pause; continue; }
+        ask_num "Data GB" "$cur" 0 9999999 || { pause; continue; }
         local -a ropt=()
         confirm "Reset used data to 0?" && ropt=(--reset)
         if eg quota-set "$p" "$n" "$NUM" "${ropt[@]}"; then ok "Data cap saved."; else err "Data cap saved, account not reactivated."; fi
@@ -8121,29 +8076,31 @@ vless_links_text() {   # id name     (plain text: also used by exports and the T
 
 reality_menu() {
     local sni cur d sid
-    ui_page "VLESS  ›  REALITY SNI / KEYS"
+    ui_page "VLESS › REALITY"
     reality_ensure || { err "Could not create Reality keys."; pause; return; }
     cur="$(reality_get REALITY_SNI)"
-    ui_top; ui_kv "SNI" "$cur"; ui_kv "Public" "$(reality_get REALITY_PUBLIC_KEY)"; ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"; ui_bot
-    warn "Changing SNI or keys breaks existing Reality links."
-    ui_in "New SNI [$REALITY_DEFAULT_SNI]" sni
-    [[ "${sni,,}" == menu ]] && return
+    ui_title "REALITY"; ui_kv "SNI" "$cur"; ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"; ui_bot
+    ui_copyline "PUBLIC KEY" "$(reality_get REALITY_PUBLIC_KEY)"
+    echo
+    ui_in "New SNI [$REALITY_DEFAULT_SNI] (0 = back)" sni
+    [[ "${sni,,}" == menu || "$sni" == 0 ]] && return
     sni="$(clean_domain "${sni:-$REALITY_DEFAULT_SNI}")"
     valid_domain "$sni" || { err "Invalid domain."; pause; return; }
     for d in $(domains_all); do
-        [[ "$d" == "$sni" ]] && { err "Your own domain cannot be the Reality SNI (it would break TLS on 443)."; pause; return; }
+        [[ "$d" == "$sni" ]] && { err "Your own domain cannot be the Reality SNI."; pause; return; }
     done
     if ! timeout 8 openssl s_client -connect "$sni:443" -servername "$sni" -tls1_3 </dev/null >/dev/null 2>&1; then
-        err "$sni did not answer with TLS 1.3 from this server."; pause; return
+        err "$sni did not answer with TLS 1.3."; pause; return
     fi
     R_PRIV="$(reality_get REALITY_PRIVATE_KEY)"; R_PUB="$(reality_get REALITY_PUBLIC_KEY)"; sid="$(reality_get REALITY_SHORT_ID)"
     if confirm "Also generate NEW keys and shortId?"; then
         reality_keys || { err "Key generation failed."; pause; return; }
         sid="$(openssl rand -hex 8)"
     fi
+    confirm "Apply? Existing Reality links stop working if SNI or keys changed." || return
     save_on_change_backup
     reality_save "$sni" "$R_PRIV" "$R_PUB" "$sid"
-    if xray_upgrade_inbounds && haproxy_apply >>"$LOG_FILE" 2>&1; then ok "Reality updated: $sni. Re-send the links to users."
+    if xray_upgrade_inbounds && haproxy_apply >>"$LOG_FILE" 2>&1; then ok "Reality updated: $sni"
     else err "Update failed (see $LOG_FILE)."; fi
     pause
 }
@@ -8232,8 +8189,7 @@ hy_show() {
     hy_installed || { warn "Hysteria is not installed."; return; }
     ip="$(get_ip)"; p="$(hy_port)"; o="$(hy_obfs)"; d="$(get_domain)"
     if [[ "$(jq -r .cert "$HY_CONF")" == "$HY_DIR/self.crt" ]]; then sni="www.bing.com"; insecure=1; else sni="$d"; fi
-    echo; ui_head "HYSTERIA v1 · URI"
-    ui_val "$G" "hysteria://${ip}:${p}?protocol=udp&peer=${sni}&insecure=${insecure}&upmbps=20&downmbps=50&obfs=xplus&obfsParam=${o}#EYAD-Hysteria1"
+    ui_copyline "HYSTERIA v1 URI" "hysteria://${ip}:${p}?protocol=udp&peer=${sni}&insecure=${insecure}&upmbps=20&downmbps=50&obfs=xplus&obfsParam=${o}#EYAD-Hysteria1"
     echo; ui_head "CLIENT JSON"
     jq -n --arg s "$ip:$p" --arg o "$o" --arg n "$sni" --argjson i "$insecure" \
         '{server:$s, protocol:"udp", obfs:$o, server_name:$n, insecure:($i==1), up_mbps:20, down_mbps:50, socks5:{listen:"127.0.0.1:1080"}}'
@@ -8243,24 +8199,24 @@ hy_menu() {
     local c p o
     while true; do
         ui_page "HYSTERIA v1.3.5"
-        ui_top
-        if systemctl is-active --quiet eyad-hysteria 2>/dev/null; then ui_row "${G}●${N} running on UDP ${W}$(hy_port)${N}"
-        elif hy_installed; then ui_row "${R}●${N} installed, not running"
-        else ui_row "${Y}○${N} not installed"; fi
+        ui_title "STATUS"
+        if systemctl is-active --quiet eyad-hysteria 2>/dev/null; then ui_check ok "running · UDP $(hy_port)"
+        elif hy_installed; then ui_check fail "installed, not running"
+        else ui_check skip "not installed"; fi
         ui_bot
         ui_opts "1:Install / repair" "2:Status / log" "3:Restart" "4:Show URI / JSON" "5:Change obfs" "6:Change port" "7:Uninstall"
         ui_select c
         case "$c" in
             1) if hy_setup >>"$LOG_FILE" 2>&1; then ok "Hysteria is running."; else err "Failed (see $LOG_FILE)."; fi; pause ;;
-            2) systemctl status eyad-hysteria --no-pager -n 10 2>&1 | cut -c1-150; pause ;;
+            2) ui_page "HYSTERIA › STATUS"; systemctl status eyad-hysteria --no-pager -n 10 2>&1 | cut -c1-150 | ui_block "STATUS"; pause ;;
             3) if systemctl restart eyad-hysteria; then ok "Restarted."; else err "Restart failed."; fi; pause ;;
-            4) hy_show; pause ;;
+            4) ui_page "HYSTERIA › CLIENT"; hy_show; pause ;;
             5) hy_installed || { warn "Install first."; pause; continue; }
-               ui_in "New obfs (8-64 chars, empty = random)" o; [[ -n "$o" ]] || o="$(openssl rand -hex 12)"
-               [[ "$o" =~ ^[A-Za-z0-9._-]{8,64}$ ]] || { err "Use letters, numbers . _ -"; pause; continue; }
+               ui_in "Obfs [random]" o; [[ -n "$o" ]] || o="$(openssl rand -hex 12)"
+               [[ "$o" =~ ^[A-Za-z0-9._-]{8,64}$ ]] || { err "8-64: letters, numbers . _ -"; pause; continue; }
                if hy_apply "$(hy_port)" "$o"; then save_on_change_backup; ok "Changed. Old client configs stop working."; hy_show; else err "Failed."; fi; pause ;;
             6) hy_installed || { warn "Install first."; pause; continue; }
-               ask_num "New UDP port" "$(hy_port)" 1 65535 || { pause; continue; }; p="$NUM"
+               ask_num "UDP port" "$(hy_port)" 1 65535 || { pause; continue; }; p="$NUM"
                hy_port_ok "$p" || { err "Port is reserved or busy."; pause; continue; }
                if hy_apply "$p" "$(hy_obfs)"; then save_on_change_backup; ok "Now on UDP $p."; else err "Failed."; fi; pause ;;
             7) confirm "Uninstall Hysteria?" && { systemctl disable --now eyad-hysteria >/dev/null 2>&1; rm -f "$HY_UNIT"; rm -rf "$HY_DIR"; touch "$APP_DIR/.no_hysteria"; systemctl daemon-reload; ok "Removed."; }; pause ;;
