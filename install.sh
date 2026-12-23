@@ -1,16 +1,23 @@
 #!/bin/bash
 # ============================================================================
 #  EYAD TECH - VPN Manager (SSH / VLESS / VMess / Trojan / Shadowsocks / UDP Custom / SlowDNS / OpenVPN XOR)
-#  Supported: Ubuntu 20.04 / 22.04 (Debian 10+ also works)
+#  Supported: Ubuntu 24.04 / 26.04 LTS, Debian 12 / 13 (older 20.04+ / Debian 10+ kept)
 #  Usage    : bash <(curl -sL https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh)
 #  After install, type:  menu
 # ============================================================================
 
 SCRIPT_URL="https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh"
 SCRIPT_VERSION="v4.2"
-SCRIPT_BUILD="v4.5"
+SCRIPT_BUILD="vFinal-Pro-CF"
 # box padding counts characters, so a UTF-8 locale is required
 [[ "$(locale charmap 2>/dev/null)" == "UTF-8" ]] || export LC_ALL=C.UTF-8   # bump to force the auto-update on existing servers
+# ----------------------- Cloudflare auto-subdomain ------------------------------
+# WARNING: never publish a filled-in token. If this file is in a PUBLIC repo, leave the two values
+# empty: the installer asks once and stores them in /etc/eyadtech/cloudflare.env (root only).
+CF_PARENT_DOMAIN="tunnelplus.space"
+CF_ZONE_ID=""      # Admin pastes Cloudflare Zone ID here
+CF_API_TOKEN=""    # Admin pastes DNS-scoped API Token here (Zone · DNS · Edit, this zone only)
+
 OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me/اسمك إلا بغيتي)
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron has a short PATH
@@ -34,6 +41,7 @@ else
     BG_WARN='\033[43m\033[0;30m'; BG_OFF='\033[47m\033[0;30m'
 fi
 unset _ncol
+BG_AMBER='\033[43m\033[30m'; [[ "$HC" == 1 ]] && BG_AMBER='\033[48;5;214m\033[1;38;5;16m'
 MUTED_R='\033[38;5;167m'; [[ "$HC" == 1 ]] || MUTED_R="$R"
 ACC='\033[1;38;2;41;121;255m'; [[ "$HC" == 1 ]] || ACC="$C"
 UI_W=""; UI_TN=0; UI_FOOT=""; CARD_HOST=""
@@ -56,7 +64,9 @@ PORT_VLESS=10001; PORT_VMESS=10002; PORT_TROJAN=10003; PORT_SS=10004
 PORT_SSHWS=10005                           # local SSH-over-WebSocket bridge
 PORT_REALITY=10006; PORT_XHTTP=10007       # VLESS Reality / XHTTP
 HAP_INNER_PORT=8444                        # local TLS terminator behind the SNI router
-XRAY_VERSION="v25.12.8"                    # same core as the Android client ("" = latest)
+XRAY_VERSION="v26.12.22"                   # requested core ("" = latest)
+XRAY_FALLBACK="v26.11.9"                   # used if the requested release cannot be downloaded or rejects the config
+XRAY_SAFE="v25.12.8"                       # last resort: same core as the Android client
 REALITY_ENV="$APP_DIR/reality.env"
 REALITY_DEFAULT_SNI="www.microsoft.com"
 HY_DIR="$APP_DIR/hysteria"
@@ -84,7 +94,7 @@ check_os() {
     . /etc/os-release 2>/dev/null
     case "${ID:-}" in
         ubuntu|debian) ;;
-        *) err "Unsupported OS. Use Ubuntu 20.04/22.04/24.04 or Debian."; exit 1 ;;
+        *) err "Unsupported OS. Use Ubuntu 24.04/26.04 or Debian 12/13."; exit 1 ;;
     esac
 }
 
@@ -123,23 +133,47 @@ run_step() {
 
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9_-]{3,32}$ ]]; }
 
+HOST_CACHE="/var/lib/eyadtech/host_cache.env"   # static IP / ISP / CITY (parsed, never sourced)
+
+host_cache_write() {   # <local ip> : uses SERVER_IP / SERVER_ISP / SERVER_CITY
+    mkdir -p "${HOST_CACHE%/*}" "$APP_DIR" 2>/dev/null
+    printf 'IP=%s\nISP=%s\nCITY=%s\nLOCAL_IP=%s\nTS=%s\n' "$SERVER_IP" "$SERVER_ISP" "$SERVER_CITY" "$1" "${EPOCHSECONDS:-0}" \
+        > "$HOST_CACHE.$BASHPID" 2>/dev/null && mv -f "$HOST_CACHE.$BASHPID" "$HOST_CACHE"
+    printf '%s\n%s\n%s\n' "$SERVER_IP" "$SERVER_ISP" "$SERVER_CITY" > "$INFO_FILE" 2>/dev/null   # read by the bot + shutdown hook
+}
+
+host_cache_refresh() {   # <local ip> : online lookup; old values are kept if it fails
+    local ip isp city
+    ip="$(curl -s4 --max-time 4 ifconfig.me 2>/dev/null)"
+    [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip="$(curl -s4 --max-time 4 api.ipify.org 2>/dev/null)"
+    if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        isp="$(curl -s --max-time 4 ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //')"
+        city="$(curl -s --max-time 4 ipinfo.io/city 2>/dev/null)"
+        [[ "$isp"  == *[\{\<]* ]] && isp=""
+        [[ "$city" == *[\{\<]* ]] && city=""
+        [[ -z "$isp"  && "$ip" == "$SERVER_IP" ]] && isp="$SERVER_ISP"
+        [[ -z "$city" && "$ip" == "$SERVER_IP" ]] && city="$SERVER_CITY"
+        SERVER_IP="$ip"; SERVER_ISP="$isp"; SERVER_CITY="$city"
+    fi
+    [[ -n "$SERVER_IP" ]] && host_cache_write "$1"
+}
+
 load_server_info() {
     [[ -n "$SERVER_IP" ]] && return
-    if [[ -f "$INFO_FILE" && -n "$(find "$INFO_FILE" -mmin -1440 2>/dev/null)" ]]; then
-        { IFS= read -r SERVER_IP; IFS= read -r SERVER_ISP; IFS= read -r SERVER_CITY; } < "$INFO_FILE"
+    local k v lip cached_lip="" ts=0
+    lip="$(ip -4 -o route get 1.1.1.1 2>/dev/null)"; lip="${lip#* src }"; lip="${lip%% *}"
+    if [[ -r "$HOST_CACHE" ]]; then
+        while IFS='=' read -r k v; do
+            case "$k" in IP) SERVER_IP="$v" ;; ISP) SERVER_ISP="$v" ;; CITY) SERVER_CITY="$v" ;;
+                         LOCAL_IP) cached_lip="$v" ;; TS) ts="$v" ;; esac
+        done < "$HOST_CACHE"
     fi
-    if [[ -z "$SERVER_IP" ]]; then
-        SERVER_IP="$(curl -s4 --max-time 6 ifconfig.me 2>/dev/null)"
-        [[ -z "$SERVER_IP" ]] && SERVER_IP="$(curl -s4 --max-time 6 api.ipify.org 2>/dev/null)"
-        [[ "$SERVER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || SERVER_IP=""
-        if [[ -n "$SERVER_IP" ]]; then
-            SERVER_ISP="$(curl -s --max-time 5 ipinfo.io/org 2>/dev/null | sed 's/^AS[0-9]* //')"
-            SERVER_CITY="$(curl -s --max-time 5 ipinfo.io/city 2>/dev/null)"
-            [[ "$SERVER_ISP"  == *[\{\<]* ]] && SERVER_ISP=""
-            [[ "$SERVER_CITY" == *[\{\<]* ]] && SERVER_CITY=""
-            mkdir -p "$APP_DIR"
-            printf '%s\n%s\n%s\n' "$SERVER_IP" "$SERVER_ISP" "$SERVER_CITY" > "$INFO_FILE"
-        fi
+    [[ "$ts" =~ ^[0-9]+$ ]] || ts=0
+    if [[ -z "$SERVER_IP" || "$lip" != "$cached_lip" ]]; then
+        host_cache_refresh "$lip"                              # missing, or the server's address changed
+    elif (( ${EPOCHSECONDS:-0} - ts > 86400 )); then           # daily re-check in the background (NAT clouds)
+        host_cache_refresh "$lip" </dev/null >/dev/null 2>&1 6>&- 8>&- &
+        disown 2>/dev/null
     fi
     [[ -z "$SERVER_IP"   ]] && SERVER_IP="Unknown"
     [[ -z "$SERVER_ISP"  ]] && SERVER_ISP="Unknown"
@@ -180,13 +214,18 @@ get_domain() { [[ -s "$DOMAIN_FILE" ]] && tr -d '[:space:]' < "$DOMAIN_FILE"; }
 
 get_brand() { [[ -s "$BRAND_FILE" ]] && head -1 "$BRAND_FILE" | tr -d '\r\n'; }
 
+SSL_DIR="/etc/eyadtech/ssl"                      # the one place every TLS service reads from
+SSL_FULLCHAIN="$SSL_DIR/fullchain.pem"
+SSL_KEY="$SSL_DIR/privkey.pem"
+SSL_MODE_FILE="/var/lib/eyadtech/ssl_mode"       # letsencrypt | zerossl | origin | fallback
+SSL_DEPLOY="/usr/local/sbin/eyad-ssl-deploy"
+ACME_HOME="/root/.acme.sh"
+ACME_VERSION="3.1.6"
+ACME_WEBROOT="/var/www/html"
+
 origin_active() { [[ -f "$APP_DIR/.origin_cert" ]]; }   # existing Cloudflare Origin certificate: no Certbot, no PEM rebuild
 
-has_tls() {
-    local d; d="$(get_domain)"
-    [[ -n "$d" ]] && pem_cert_active && return 0
-    [[ -n "$d" && -f "/etc/letsencrypt/live/$d/fullchain.pem" ]]
-}
+has_tls() { [[ -n "$(get_domain)" && -s "$HAP_PEM" && -s "$SSL_FULLCHAIN" && -s "$SSL_KEY" ]]; }
 
 get_host() {
     [[ -n "$CARD_HOST" ]] && { echo "$CARD_HOST"; return; }   # host chosen for the current card
@@ -201,20 +240,59 @@ install_packages() {
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
     apt-get update -y &&
     apt-get upgrade -y -o Dpkg::Options::="--force-confold" &&
-    apt-get install -y nginx curl jq socat certbot python3-certbot-nginx \
-        dnsutils ufw openssl cron lsb-release haproxy
+    apt-get install -y nginx curl jq socat \
+        dnsutils ufw openssl cron lsb-release haproxy procps iproute2
 }
 
-install_xray() {
-    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install ${XRAY_VERSION:+--version "$XRAY_VERSION"} \
-        && [[ -x /usr/local/bin/xray ]]
+xray_config_ok() {   # true when there is no config yet, or the installed core accepts it
+    [[ -s "$XRAY_CONF" ]] || return 0
+    XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -c "$XRAY_CONF"
+}
+
+install_xray() {   # official installer: Xray-linux-64.zip / Xray-linux-arm64-v8a.zip, checksum verified
+    local script v bin="/usr/local/bin/xray" old="" was_active=0
+    script="$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" || return 1
+    [[ -n "$script" ]] || return 1
+    systemctl is-active --quiet xray 2>/dev/null && was_active=1
+    if [[ -x "$bin" ]]; then old="$(mktemp)" && cp -p "$bin" "$old"; fi
+    for v in "$XRAY_VERSION" "$XRAY_FALLBACK"; do
+        if bash -c "$script" @ install ${v:+--version "$v"} && [[ -x "$bin" ]] && xray_config_ok; then
+            (( was_active )) && { systemctl restart xray; sleep 1; }
+            if (( ! was_active )) || systemctl is-active --quiet xray; then
+                [[ -n "$old" ]] && rm -f "$old"
+                return 0
+            fi
+        fi
+        echo "Xray ${v:-latest} failed, trying the next version"
+    done
+    if [[ -n "$old" ]]; then                       # never leave a working server with a broken core
+        install -m 755 "$old" "$bin"; rm -f "$old"
+        (( was_active )) && systemctl restart xray
+    fi
+    return 1
+}
+
+xray_verify_config() {   # fresh install: fall back to the proven core if the new one rejects our config
+    xray_config_ok && systemctl restart xray && sleep 1 && systemctl is-active --quiet xray && return 0
+    local XRAY_VERSION="$XRAY_SAFE" XRAY_FALLBACK="$XRAY_SAFE"
+    install_xray && systemctl restart xray && sleep 1 && systemctl is-active --quiet xray
+}
+
+disable_bloat_services() {   # desktop daemons that only use RAM on a VPS
+    local u
+    for u in ModemManager.service fwupd-refresh.timer fwupd.service packagekit.service udisks2.service; do
+        systemctl cat "$u" >/dev/null 2>&1 || continue
+        systemctl stop "$u" 2>/dev/null || true
+        systemctl mask "$u" 2>/dev/null || true
+    done
+    return 0
 }
 
 # ----------------------------------------------------------------------------
 #  Stability tuning (r2): kernel network stack + sshd keep-alive
 # ----------------------------------------------------------------------------
 setup_network_tuning() {
-    local f="/etc/sysctl.d/99-eyad-bbr.conf" bbr=0 kv k
+    local f="/etc/sysctl.d/99-eyadtech.conf" bbr=0 kv k
     modprobe tcp_bbr >/dev/null 2>&1 || true
     modprobe nf_conntrack >/dev/null 2>&1 || true
     grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null && bbr=1
@@ -222,21 +300,24 @@ setup_network_tuning() {
         net.core.somaxconn=65535 net.ipv4.tcp_max_syn_backlog=8192 net.ipv4.tcp_tw_reuse=1
         net.ipv4.tcp_keepalive_time=60 net.ipv4.tcp_keepalive_intvl=10 net.ipv4.tcp_keepalive_probes=6
         net.ipv4.tcp_fastopen=3 net.netfilter.nf_conntrack_max=262144
-        net.core.rmem_max=33554432 net.core.wmem_max=33554432
+        net.core.rmem_max=16777216 net.core.wmem_max=16777216
+        "net.ipv4.tcp_rmem=4096 87380 16777216" "net.ipv4.tcp_wmem=4096 65536 16777216"
         net.ipv4.udp_rmem_min=16384 net.ipv4.udp_wmem_min=16384 net.core.netdev_max_backlog=16384
+        fs.file-max=655350 vm.swappiness=10
     )
     (( bbr )) && keys+=(net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr)
+    mkdir -p /etc/sysctl.d /etc/modules-load.d
     {
-        echo "# EYAD TECH - network tuning (managed by the script)"
+        echo "# EYAD TECH - kernel / network tuning (managed by the script)"
         for kv in "${keys[@]}"; do
             k="${kv%%=*}"
             [[ -e "/proc/sys/${k//.//}" ]] && echo "$k = ${kv#*=}"   # skip keys this VPS kernel lacks
         done
     } > "$f"
-    mkdir -p /etc/modules-load.d
+    rm -f /etc/sysctl.d/99-eyad-bbr.conf /etc/sysctl.d/99-eyad-swap.conf   # replaced by 99-eyadtech.conf
     (( bbr )) && echo "tcp_bbr" > /etc/modules-load.d/eyad-bbr.conf
     [[ -e /proc/sys/net/netfilter/nf_conntrack_max ]] && echo "nf_conntrack" > /etc/modules-load.d/eyad-conntrack.conf
-    sysctl -e -p "$f" >/dev/null 2>&1 || true     # a refused key must not stop the install
+    sysctl --system >/dev/null 2>&1 || true     # a refused key must not stop the install
     return 0
 }
 
@@ -255,10 +336,6 @@ setup_swap() {   # Auto 2GB swap: only if no active swap and >5GB free root disk
     mkswap /swapfile >/dev/null 2>&1 || { rm -f /swapfile; return 1; }
     swapon /swapfile || { rm -f /swapfile; return 1; }
     grep -q '^/swapfile ' /etc/fstab 2>/dev/null || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-    if [[ -w /etc/sysctl.d ]]; then
-        echo 'vm.swappiness=10' > /etc/sysctl.d/99-eyad-swap.conf
-        sysctl -q vm.swappiness=10 2>/dev/null || true
-    fi
     return 0
 }
 
@@ -390,7 +467,7 @@ write_nginx_conf() {
     save_on_change_backup
     local sn="${1:-_}" p x
     rm -f /etc/nginx/sites-enabled/default
-    mkdir -p /var/www/eyad-acme
+    mkdir -p /var/www/html
     {
         echo "server {"
         echo "    listen 80;"
@@ -401,16 +478,11 @@ write_nginx_conf() {
         echo "    real_ip_header proxy_protocol;"
         if [[ -f "$APP_DIR/.tls_fallback" ]] && has_tls; then   # HAProxy failed: Nginx terminates TLS on 443
             echo "    listen 443 ssl;"; echo "    listen [::]:443 ssl;"
-            if pem_cert_active; then
-                echo "    ssl_certificate $HAP_PEM;"; echo "    ssl_certificate_key $HAP_PEM;"
-            else
-                echo "    ssl_certificate /etc/letsencrypt/live/$(get_domain)/fullchain.pem;"
-                echo "    ssl_certificate_key /etc/letsencrypt/live/$(get_domain)/privkey.pem;"
-            fi
+            echo "    ssl_certificate $SSL_FULLCHAIN;"; echo "    ssl_certificate_key $SSL_KEY;"
             echo "    ssl_protocols TLSv1.2 TLSv1.3;"
         fi
         echo "    server_name $sn;"
-        echo '    location ^~ /.well-known/acme-challenge/ { root /var/www/eyad-acme; default_type text/plain; }'
+        echo '    location ^~ /.well-known/acme-challenge/ { root /var/www/html; default_type text/plain; }'
         # "/" : WebSocket upgrade -> SSH bridge (HTTP Injector / HTTP Custom payloads), else banner
         printf '    location / {\n        default_type text/plain;\n        if ($http_upgrade !~* "websocket") { return 200 "EYAD TECH\\n"; }\n        proxy_pass http://127.0.0.1:%s;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $host;\n        proxy_read_timeout 86400s;\n        proxy_send_timeout 86400s;\n        proxy_buffering off;\n    }\n' "$PORT_SSHWS"
         for p in "/vless:$PORT_VLESS" "/vmess:$PORT_VMESS" "/trojan:$PORT_TROJAN" "= /ssh-ws:$PORT_SSHWS" "= /ss:$PORT_SS"; do
@@ -546,13 +618,16 @@ upgrade_ssh_ws() {
     clear
     ui_banner
     ui_phase "UPDATE"
-    : >> "$LOG_FILE"; STEP_N=0; STEP_T=10
+    : >> "$LOG_FILE"; STEP_N=0; STEP_T=13
     run_step "Network tuning (BBR, limits)"    setup_network_tuning || true
+    run_step "Disabling unused daemons"        disable_bloat_services || true
+    run_step "Updating Xray-core"              install_xray || warn "Xray update failed: previous core kept."
     run_step "SSH keep-alive tuning"           configure_ssh_tuning || true
     run_step "Installing SSH WebSocket bridge" setup_ssh_ws  || { sleep 3; return 1; }
     run_step "Opening ports (UFW)"             setup_firewall || true
     run_step "SSH TCP forwarding"              ssh_allow_forwarding || true
     run_step "VLESS Reality + XHTTP"           xray_upgrade_inbounds || warn "VLESS inbounds not added (see $LOG_FILE)."
+    run_step "Unified SSL + auto-renewal"      ssl_upgrade || warn "SSL auto-renewal not set up (see $LOG_FILE)."
     run_step "Updating Nginx (80/8080/443...)" refresh_nginx || { warn "Nginx update failed. Last log lines:"; tail -5 "$LOG_FILE"; sleep 4; return 1; }
     run_step "Installing extra tools (limiter/stats/msg)" setup_v2_components || true
     run_step "BadVPN UDPGW (first build takes a few min)" udpgw_setup || true
@@ -561,6 +636,16 @@ upgrade_ssh_ws() {
     echo "$SCRIPT_BUILD" > "$APP_DIR/.version"
     echo; ok "Update done: SSH + all protocols on 80 / 443 / 8080 ..."
     sleep 2
+}
+
+ssl_upgrade() {   # existing server: import the current certificate, then hand renewal to acme.sh
+    mkdir -p "$ACME_WEBROOT"
+    ssl_migrate
+    [[ -n "$(get_domain)" ]] || return 0
+    origin_active && return 0
+    fallback_active && ssl_retry_on
+    acme_install && pro_install_ssl_cron && systemctl disable --now certbot.timer >/dev/null 2>&1
+    [[ -x "$ACME_HOME/acme.sh" ]]
 }
 
 setup_antitorrent_fw() {   # block well-known BitTorrent ports (keeps the VPS IP off abuse blocklists)
@@ -591,7 +676,7 @@ install_shortcut() {
     fi
     # never install a truncated/broken file
     if ! bash -n "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
-    chmod +x "$tmp"; mv -f "$tmp" /usr/local/bin/menu
+    chmod 700 "$tmp"; mv -f "$tmp" /usr/local/bin/menu
     install_autostart
     eyad_hooks_install
     printf 'PATH=%s\n0 0 * * * root /usr/local/bin/menu --cleanup >/dev/null 2>&1\n0 3 * * * root /usr/local/bin/menu --daily-vip-maintenance >/dev/null 2>&1\n' "$PATH" > /etc/cron.d/eyadtech
@@ -601,12 +686,22 @@ install_shortcut() {
 
 pre_install_deps() {
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y && apt-get install -y curl dnsutils
+    apt-get update -y && apt-get install -y curl dnsutils jq
 }
 
 ask_install_domain() {
     local d cur
     cur="$(get_domain)"
+    echo
+    if domain_choice; then
+        if cf_auto_creds && cf_auto_subdomain; then
+            INSTALL_DOMAIN="$AUTO_SUB"; INSTALL_EMAIL=""
+            CF_TOKEN="$CF_API_TOKEN"; CF_ZONE="$CF_ZONE_ID"      # lets the SlowDNS records be created too
+            auto_origin_off
+            echo; return
+        fi
+        warn "Cloudflare auto-subdomain is not available right now — falling back to manual domain entry."
+    fi
     while true; do
         echo
         ui_title "DOMAIN (SSL / TLS)"
@@ -632,7 +727,7 @@ full_install() {
     clear
     ui_banner
     echo
-    : > "$LOG_FILE"; STEP_N=0; STEP_T=20
+    : > "$LOG_FILE"; STEP_N=0; STEP_T=22
     ui_phase "PHASE 1 · SYSTEM & KERNEL TUNING"
     run_step "Swap (2GB, if needed)"                  setup_swap || true
     run_step "Time sync (NTP)"                         setup_time_sync || true
@@ -644,9 +739,11 @@ full_install() {
     run_step "Installing Xray-core"                  install_xray     || return 1
     run_step "Configuring SSH (password login)"      configure_ssh    || return 1
     run_step "Network tuning (BBR, limits)"          setup_network_tuning || true
+    run_step "Disabling unused daemons"              disable_bloat_services || true
     run_step "Installing SSH WebSocket bridge"       setup_ssh_ws     || return 1
     run_step "Writing Xray config"                   write_xray_config|| return 1
     run_step "VLESS Reality + XHTTP"                 xray_upgrade_inbounds || warn "VLESS inbounds not added."
+    run_step "Verifying Xray config"                 xray_verify_config || warn "Xray is not running (see $LOG_FILE)."
     run_step "Configuring firewall (UFW)"            setup_firewall   || return 1
     run_step "Fail2Ban (SSH protection)"              f2b_install || warn "Fail2Ban skipped - retry from menu → 11 → 2."
     run_step "BadVPN UDPGW (compiling)"              udpgw_setup || true
@@ -655,7 +752,7 @@ full_install() {
     if ! run_step "Nginx + SSL certificate" issue_ssl "$INSTALL_DOMAIN" "$INSTALL_EMAIL"; then
         if ! ssl_fail_hint; then warn "SSL step failed. Last log lines:"; tail -8 "$LOG_FILE"; fi
     fi
-    fallback_active && warn "Let's Encrypt is not ready: a temporary certificate is active, retried every 15 minutes."
+    fallback_active && warn "No trusted certificate yet: the emergency certificate is active, retried hourly."
     if ! udp_available || ! udpc_installed; then
         run_step "UDP Custom (HTTP Custom)" udpc_auto_install || { warn "UDP Custom skipped - retry from menu → 6."; tail -n 5 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
     fi
@@ -663,6 +760,7 @@ full_install() {
         run_step "SlowDNS (dnstt, takes 1-3 min)" sdns_auto_install "$INSTALL_DOMAIN" && [[ -n "$CF_ZONE" ]] && { run_step "Cloudflare DNS records (SlowDNS)" cf_setup_slowdns "$(sdns_ns)" "$(sdns_nshost)" || warn "Add the SlowDNS records manually (shown below)."; }
         sdns_installed || { warn "SlowDNS skipped - retry from menu → 7."; tail -n 6 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
     fi
+    CF_TOKEN=""; CF_ZONE=""                                  # API access was only needed for the DNS records
     if [[ -c /dev/net/tun ]] && ! ovpn_installed; then
         run_step "OpenVPN XOR 1194 (UDP+TCP, auto)" ovpn_auto_xor_setup \
             || warn "OpenVPN XOR skipped - retry from menu → 8 → 1 (see $LOG_FILE)."
@@ -701,36 +799,58 @@ mem_bar() {   # mem_bar <used> <total> <width>
     printf '%b%s%b%s%b %s%%' "$col" "$on" "$BD" "$off" "$N" "$pct"
 }
 
-svc_chip() {   # svc_chip <label> <optional 0|1> <unit> [unit...]   ● green = running, ○ muted red = stopped
+DASH_UNITS=(ssh sshd eyad-ws-ssh nginx xray haproxy udp-custom udp_custom udpcustom eyad-slowdns
+            eyad-openvpn@udp eyad-openvpn@tcp openvpn-server@eyad-udp openvpn-server@eyad-tcp eyad-udpgw eyad-hysteria)
+
+svc_chip() {   # svc_chip <label> <optional 0|1> <unit> [unit...]   reads SVC_STATE (filled by one batch call)
     local label="$1" u; shift 2
     for u in "$@"; do
-        if systemctl is-active --quiet "$u" 2>/dev/null; then printf '%b●%b %s' "$G" "$N" "$label"; return; fi
+        if [[ "${SVC_STATE[$u]}" == active ]]; then printf '%b●%b %s' "$G" "$N" "$label"; return; fi
     done
     printf '%b○%b %s' "$MUTED_R" "$N" "$label"
+}
+
+sys_metrics() {   # -> CPU_PCT RAM_USED RAM_TOTAL LA1 LA2 LA3 UP_TEXT   (one awk pass over /proc)
+    local a b c d e f g h secs w
+    if [[ -z "$CPU_PREV_T" ]]; then
+        read -r _ a b c d e f g h _ < /proc/stat; CPU_PREV_T=$((a+b+c+d+e+f+g+h)); CPU_PREV_I=$((d+e)); sleep 0.05
+    fi
+    read -r CPU_PCT CPU_PREV_T CPU_PREV_I RAM_USED RAM_TOTAL LA1 LA2 LA3 secs < <(
+        awk -v pt="$CPU_PREV_T" -v pi="$CPU_PREV_I" '
+            FILENAME=="/proc/stat"    { if ($1=="cpu") { t=$2+$3+$4+$5+$6+$7+$8+$9; i=$5+$6 } next }
+            FILENAME=="/proc/meminfo" { if ($1=="MemTotal:") mt=$2; else if ($1=="MemAvailable:") ma=$2; next }
+            FILENAME=="/proc/loadavg" { l1=$1; l2=$2; l3=$3; next }
+            FILENAME=="/proc/uptime"  { up=int($1) }
+            END { p=0; if (t>pt) p=int(100*((t-pt)-(i-pi))/(t-pt)); if (p<0) p=0
+                  printf "%d %.0f %.0f %d %d %s %s %s %d\n", p, t, i, (mt-ma)/1024, mt/1024, l1, l2, l3, up }
+        ' /proc/stat /proc/meminfo /proc/loadavg /proc/uptime)
+    UP_TEXT=""; w=$(( secs / 604800 ))
+    (( w )) && UP_TEXT+="${w}w "
+    (( secs % 604800 / 86400 )) && UP_TEXT+="$(( secs % 604800 / 86400 ))d "
+    (( secs % 86400 / 3600 )) && UP_TEXT+="$(( secs % 86400 / 3600 ))h "
+    UP_TEXT+="$(( secs % 3600 / 60 ))m"
 }
 
 draw_header() {
     _ui_size; clear
     local UI_KV_W=13
-    local os ru rt up dom la1 la2 la3 cols bw ncol spec label opt units
-    local -a cells=()
+    local dom cols bw ncol spec label opt units i n_vm n_vl n_tr n_ss
+    local -a cells=() states=()
+    local -A SVC_STATE=()
     load_server_info
-    os="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
-    read -r rt ru < <(free -m | awk '/^Mem:/{print $2, $3}')
-    read -r la1 la2 la3 _ < /proc/loadavg
-    up="$(uptime -p | sed 's/^up //; s/ weeks\?/w/; s/ days\?/d/; s/ hours\?/h/; s/ minutes\?/m/; s/,//g')"
+    [[ -n "$OS_NAME" ]] || OS_NAME="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
     dom="$(get_domain)"; [[ -z "$dom" ]] && dom="not set"
-    cpu_fast
-    cols="$(ui_cols)"; bw=$(( cols - 29 )); (( bw > 30 )) && bw=30; (( bw < 8 )) && bw=8
+    sys_metrics
+    cols="$UI_W"; bw=$(( cols - 29 )); (( bw > 30 )) && bw=30; (( bw < 8 )) && bw=8
 
     ui_banner
     echo
     ui_pill_top "SYSTEM & HOST" "$(ui_pill_rgb "SYSTEM & HOST")"
-    ui_row "${D}${os} · up ${up}${N}"
+    ui_row "${D}${OS_NAME} · up ${UP_TEXT}${N}"
     ui_blank
     ui_row "${D}CPU  ${N} $(mem_bar "$CPU_PCT" 100 "$bw")"
-    ui_row "${D}RAM  ${N} $(mem_bar "$ru" "$rt" "$bw") ${D}${ru}/${rt}M${N}"
-    ui_row "${D}LOAD ${N} ${W}${la1}  ${la2}  ${la3}${N}"
+    ui_row "${D}RAM  ${N} $(mem_bar "$RAM_USED" "$RAM_TOTAL" "$bw") ${D}${RAM_USED}/${RAM_TOTAL}M${N}"
+    ui_row "${D}LOAD ${N} ${W}${LA1}  ${LA2}  ${LA3}${N}"
     ui_blank
     ui_kv "◈ IP" "$SERVER_IP"
     ui_domain "$dom"
@@ -741,6 +861,10 @@ draw_header() {
 
     ui_pill_top "ACTIVE ENGINES" "$(ui_pill_rgb "ACTIVE ENGINES")"
     ncol=2; (( cols >= 52 )) && ncol=3; (( cols >= 76 )) && ncol=5
+    mapfile -t states < <(systemctl is-active "${DASH_UNITS[@]}" 2>/dev/null)
+    for i in "${!DASH_UNITS[@]}"; do SVC_STATE["${DASH_UNITS[i]}"]="${states[i]}"; done
+    read -r n_vm n_vl n_tr n_ss < <(jq -r '[("vmess-ws","vless-ws","trojan-ws","ss-ws") as $t
+        | ([.inbounds[] | select(.tag==$t) | .settings.clients | length] | add // 0)] | join(" ")' "$XRAY_CONF" 2>/dev/null)
     for spec in "SSH|0|ssh sshd" "SSH-WS|0|eyad-ws-ssh" "NGINX|0|nginx" "XRAY|0|xray" "HAPROXY|1|haproxy" \
                 "UDP-CUSTOM|1|udp-custom udp_custom udpcustom" "SLOWDNS|1|eyad-slowdns" \
                 "OPENVPN|1|eyad-openvpn@udp eyad-openvpn@tcp openvpn-server@eyad-udp openvpn-server@eyad-tcp" \
@@ -753,8 +877,8 @@ draw_header() {
     ui_blank
     ncol=2; (( cols >= 52 )) && ncol=3
     _ui_grid "$ncol" "${D}ONLINE ${N}${G}$(count_online)${N}" "${D}SSH    ${N}${W}$(count_ssh)${N}" \
-        "${D}VMESS  ${N}${W}$(count_xray vmess-ws)${N}" "${D}VLESS  ${N}${W}$(count_xray vless-ws)${N}" \
-        "${D}TROJAN ${N}${W}$(count_xray trojan-ws)${N}" "${D}SS     ${N}${W}$(count_xray ss-ws)${N}"
+        "${D}VMESS  ${N}${W}${n_vm:-0}${N}" "${D}VLESS  ${N}${W}${n_vl:-0}${N}" \
+        "${D}TROJAN ${N}${W}${n_tr:-0}${N}" "${D}SS     ${N}${W}${n_ss:-0}${N}"
     ui_bot
 }
 
@@ -1067,18 +1191,264 @@ cleanup_expired() {   # locks / parks expired accounts - it never deletes
 
 
 # ============================================================================
+#  COUNTRY-AWARE AUTO SUBDOMAIN   de1 / sp1 / fr1 ... .$CF_PARENT_DOMAIN
+# ============================================================================
+CF_ENV_FILE="/etc/eyadtech/cloudflare.env"     # parsed, never sourced
+AUTO_SUB_FILE="/etc/eyadtech/auto_subdomain"   # name generated for this server
+GEO_CC=""; GEO_IP=""; AUTO_SUB=""
+
+valid_ipv4() { [[ "$1" =~ ^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$ ]]; }
+valid_cc()   { [[ "$1" =~ ^[A-Z]{2}$ && "$1" != XX ]]; }
+
+geo_detect() {   # -> GEO_IP (public IPv4)  GEO_CC (ISO code, empty if every lookup fails)
+    local t k v url
+    GEO_CC=""; GEO_IP=""
+    t="$(curl -s4 --max-time 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)"
+    while IFS='=' read -r k v; do
+        case "$k" in ip) GEO_IP="$v" ;; loc) GEO_CC="$v" ;; esac
+    done <<< "$t"
+    for url in https://ipinfo.io/country "http://ip-api.com/line/?fields=countryCode"; do
+        valid_cc "$GEO_CC" && break
+        GEO_CC="$(curl -s4 --max-time 6 "$url" 2>/dev/null | tr -d '[:space:]')"
+    done
+    valid_cc "$GEO_CC" || GEO_CC=""
+    valid_ipv4 "$GEO_IP" || GEO_IP="$(curl -s4 --max-time 6 https://api.ipify.org 2>/dev/null)"
+    valid_ipv4 "$GEO_IP" || GEO_IP="$(curl -s4 --max-time 6 https://ifconfig.me 2>/dev/null)"
+    valid_ipv4 "$GEO_IP"
+}
+
+get_country_prefix() {   # [ISO code] -> subdomain prefix
+    local cc="${1-$GEO_CC}"
+    case "$cc" in
+        ES) echo sp ;;
+        GB) echo uk ;;
+        [A-Z][A-Z]) echo "${cc,,}" ;;
+        *) echo srv ;;
+    esac
+}
+
+cf_auto_name() { [[ -n "$CF_PARENT_DOMAIN" && "$1" == *".$CF_PARENT_DOMAIN" ]] && cf_auto_load; }
+
+cf_auto_load() {   # values pasted at the top win; otherwise the root-only file
+    local k v
+    if [[ -r "$CF_ENV_FILE" ]]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                CF_ZONE_ID)   [[ -n "$CF_ZONE_ID"   ]] || CF_ZONE_ID="$v" ;;
+                CF_API_TOKEN) [[ -n "$CF_API_TOKEN" ]] || CF_API_TOKEN="$v" ;;
+            esac
+        done < "$CF_ENV_FILE"
+    fi
+    [[ "$CF_ZONE_ID" =~ ^[a-f0-9]{32}$ && "$CF_API_TOKEN" =~ ^[A-Za-z0-9_-]{20,}$ ]]
+}
+
+cf_auto_creds() {   # load, or ask once and save (Enter = skip)
+    local id tok
+    cf_auto_load && return 0
+    echo
+    ui_note "Cloudflare access for $CF_PARENT_DOMAIN (saved on this server only). Enter = skip."
+    ui_in "Zone ID" id || return 1
+    [[ -n "$id" ]] || return 1
+    ui_secret "API token" tok
+    CF_ZONE_ID="${id//[[:space:]]/}"; CF_API_TOKEN="${tok//[[:space:]]/}"
+    if ! cf_auto_load; then CF_ZONE_ID=""; CF_API_TOKEN=""; err "That is not a valid Zone ID / token."; return 1; fi
+    mkdir -p "$APP_DIR" && ( umask 077; printf 'CF_ZONE_ID=%s\nCF_API_TOKEN=%s\n' "$CF_ZONE_ID" "$CF_API_TOKEN" > "$CF_ENV_FILE" )
+}
+
+cf_dns() {   # cf_dns METHOD <path under the zone> [json] ; prints the reply, rc 1 unless success
+    local CF_TOKEN="$CF_API_TOKEN" r
+    r="$(cf_api "$1" "/zones/$CF_ZONE_ID$2" "${3:-}" 2>/dev/null)"
+    printf '%s' "$r"
+    jq -e '.success == true' >/dev/null 2>&1 <<< "$r"
+}
+
+cf_dns_error() { jq -r '[.errors[]?.message] | join("; ")' 2>/dev/null <<< "$1" | cut -c1-200; }
+
+cf_list_a() {   # every A record of the zone as "id<TAB>name<TAB>ip<TAB>proxied"
+    local page=1 pages=1 r
+    while (( page <= pages )); do
+        if ! r="$(cf_dns GET "/dns_records?type=A&per_page=500&page=$page")"; then
+            echo "Cloudflare: $(cf_dns_error "$r")" >&2; return 1
+        fi
+        jq -r '.result[] | [.id, (.name|ascii_downcase), .content, (.proxied|tostring)] | @tsv' <<< "$r"
+        pages="$(jq -r '.result_info.total_pages // 1' <<< "$r")"
+        page=$(( page + 1 ))
+    done
+}
+
+cf_auto_subdomain() {   # -> AUTO_SUB : reuse this server's record, else the lowest free index of its country
+    local prefix list re id name ip prox n best="" best_id="" best_prox="" r body new_id winner attempt
+    AUTO_SUB=""
+    cf_auto_load || { err "CF_ZONE_ID / CF_API_TOKEN are not set."; return 1; }
+    command -v jq >/dev/null 2>&1 || ensure_pkg jq jq || return 1
+    geo_detect || { err "Could not detect the public IPv4 address."; return 1; }
+    prefix="$(get_country_prefix)"
+    re="^${prefix}([0-9]{1,6})\\.${CF_PARENT_DOMAIN//./\\.}\$"
+    local -A used=()
+    for attempt in 1 2 3 4 5; do
+        list="$(cf_list_a)" || { err "Could not read the DNS records (check Zone ID and token)."; return 1; }
+        best=""
+        while IFS=$'\t' read -r id name ip prox; do
+            [[ "$name" =~ $re ]] || continue
+            n=$(( 10#${BASH_REMATCH[1]} ))
+            used[$n]=1
+            if [[ "$ip" == "$GEO_IP" ]] && { [[ -z "$best" ]] || (( n < best )); }; then
+                best=$n; best_id="$id"; best_prox="$prox"; AUTO_SUB="$name"
+            fi
+        done <<< "$list"
+        if [[ -n "$best" ]]; then                                   # idempotent reuse
+            if [[ "$best_prox" == true ]] && ! cf_dns PATCH "/dns_records/$best_id" '{"proxied":false}' >/dev/null; then
+                warn "Set $AUTO_SUB to DNS only (grey cloud) in Cloudflare."
+            fi
+            break
+        fi
+        n=1; while [[ -n "${used[$n]}" ]]; do n=$(( n + 1 )); done
+        AUTO_SUB="${prefix}${n}.${CF_PARENT_DOMAIN}"
+        body="$(jq -nc --arg n "$AUTO_SUB" --arg ip "$GEO_IP" \
+            '{type:"A",name:$n,content:$ip,ttl:120,proxied:false,comment:"EYAD TECH auto"}')"
+        if ! r="$(cf_dns POST "/dns_records" "$body")"; then
+            warn "Cloudflare refused $AUTO_SUB: $(cf_dns_error "$r")"
+            used[$n]=1; AUTO_SUB=""; continue                       # name taken by another record type
+        fi
+        new_id="$(jq -r '.result.id' <<< "$r")"
+        sleep 2                                                     # two installs at once: oldest record wins
+        r="$(cf_dns GET "/dns_records?type=A&name=$AUTO_SUB")" || break
+        winner="$(jq -r '.result | sort_by(.created_on, .id) | .[0].id // empty' <<< "$r")"
+        [[ -z "$winner" || "$winner" == "$new_id" ]] && break
+        cf_dns DELETE "/dns_records/$new_id" >/dev/null
+        used[$n]=1; AUTO_SUB=""
+    done
+    [[ -n "$AUTO_SUB" ]] || { err "No subdomain could be allocated."; return 1; }
+    mkdir -p "$APP_DIR"; echo "$AUTO_SUB" > "$AUTO_SUB_FILE"
+    ok "Country: ${GEO_CC:-unknown} -> Assigned: $AUTO_SUB"
+}
+
+domain_choice() {   # -> 0 auto (default), 1 manual
+    local c=""
+    ui_title "DOMAIN SETUP"
+    ui_row "${G}[1]${N} ⚡ Auto-Generate Country Subdomain (e.g., de1.${CF_PARENT_DOMAIN} / sp1.${CF_PARENT_DOMAIN})"
+    ui_row "${C}[2]${N} 🌐 Enter Custom Domain Manually"
+    ui_bot
+    ui_in "Choice [1]" c || return 1
+    [[ "${c:-1}" == 1 ]]
+}
+
+DC_PICK=""   # set by domain_choice_existing: keep | manual | auto
+domain_choice_existing() {   # <current domain> -> DC_PICK=keep|manual|auto ; "keep" is the Enter default
+    local c=""
+    DC_PICK=keep
+    ui_title "DOMAIN SETUP"
+    ui_kv "Current Domain" "$1"
+    ui_bot
+    ui_row "${G}[1]${N} Keep current domain (Default on Enter)"
+    ui_row "${C}[2]${N} 🌐 Enter custom domain manually"
+    ui_row "${Y}[3]${N} ⚡ Auto-generate country subdomain (*.${CF_PARENT_DOMAIN}) [Optional]"
+    ui_bot
+    ui_in "Choice [1]" c || return 0
+    case "${c:-1}" in
+        2) DC_PICK=manual ;;
+        3) DC_PICK=auto ;;
+        *) DC_PICK=keep ;;
+    esac
+}
+
+auto_origin_off() {   # a generated name is "DNS only": use a public CA, not a Cloudflare Origin certificate
+    origin_active && rm -f "$APP_DIR/.origin_cert" "$APP_DIR/origin.pem" "$SSL_MODE_FILE" "$SSL_FULLCHAIN"
+    return 0
+}
+
+auto_domain_apply() {   # menu: allocate, then run the 3-tier SSL installer at once
+    local i
+    cf_auto_creds || { err "Cloudflare access is needed for an automatic subdomain."; return 1; }
+    cf_auto_subdomain || return 1
+    save_on_change_backup
+    for i in 1 2 3 4 5 6; do sleep 5; check_domain_dns "$AUTO_SUB" >/dev/null 2>&1 && break; done
+    auto_origin_off
+    info "Requesting certificate..."
+    if issue_ssl "$AUTO_SUB" "" >>"$LOG_FILE" 2>&1; then
+        if fallback_active; then warn "Emergency certificate active (retried hourly)."
+        else ok "SSL installed for $AUTO_SUB"; fi
+    else
+        ssl_fail_hint || { err "SSL failed, the previous domain stays active."; tail -8 "$LOG_FILE" | ui_block "LOG"; }
+        return 1
+    fi
+}
+
+dm_auto_sub() {
+    local cur=""
+    ui_page "DOMAIN & SSL › AUTO SUBDOMAIN"
+    [[ -s "$AUTO_SUB_FILE" ]] && read -r cur < "$AUTO_SUB_FILE"
+    geo_detect
+    ui_title "STATUS"
+    ui_kv "Subdomain" "${cur:-none}"
+    ui_kv "Active" "$(get_domain)"
+    ui_kv "Country" "${GEO_CC:-unknown} ($(get_country_prefix))"
+    ui_kv "IPv4" "${GEO_IP:-unknown}"
+    [[ -n "$cur" ]] && ui_kv "Resolves" "$(dig +short +time=3 +tries=1 A "$cur" @1.1.1.1 2>/dev/null | tr '\n' ' ')"
+    ui_bot
+    confirm "Generate / refresh the subdomain? (a new name changes client links)" && auto_domain_apply
+    pause
+}
+
+cf_delete_records() {   # <type> <name> [required content] ; rc 0 if every match was deleted
+    local r id content rc=0 found=1
+    r="$(cf_dns GET "/dns_records?type=$1&name=$2")" || return 1
+    while IFS=$'\t' read -r id content; do
+        [[ -n "$id" ]] || continue
+        [[ -z "$3" || "$content" == "$3" ]] || continue
+        found=0; cf_dns DELETE "/dns_records/$id" >/dev/null || rc=1
+    done < <(jq -r '.result[] | [.id, .content] | @tsv' <<< "$r")
+    (( found == 0 && rc == 0 ))
+}
+
+dm_auto_remove() {
+    local cur=""
+    ui_page "DOMAIN & SSL › REMOVE AUTO SUBDOMAIN"
+    [[ -s "$AUTO_SUB_FILE" ]] && read -r cur < "$AUTO_SUB_FILE"
+    [[ -n "$cur" ]] || { warn "No auto subdomain on this server."; pause; return; }
+    cf_auto_creds || { err "Cloudflare access is needed."; pause; return; }
+    geo_detect || { err "Could not detect the public IPv4 address."; pause; return; }
+    [[ "$cur" == "$(get_domain)" ]] && warn "$cur is the ACTIVE domain: clients using it will stop connecting."
+    confirm "Delete the DNS record of $cur?" || { pause; return; }
+    if cf_delete_records A "$cur" "$GEO_IP"; then
+        cf_delete_records A "tns.$cur" "$GEO_IP"            # SlowDNS records of this name, if any
+        cf_delete_records NS "t.$cur" "tns.$cur"
+        rm -f "$AUTO_SUB_FILE"; save_on_change_backup
+        ok "Removed from Cloudflare. Set a new domain with option 1."
+    else
+        err "Nothing deleted: no record of $cur points to $GEO_IP, or Cloudflare refused."
+    fi
+    pause
+}
+
+# ============================================================================
 #  DOMAIN + SSL
 # ============================================================================
 domain_setup() {
     save_on_change_backup
-    local d email
+    local d email cur
     ui_page "DOMAIN & SSL › SET MAIN DOMAIN"
+    cur="$(get_domain)"
+    if [[ -n "$cur" ]]; then
+        domain_choice_existing "$cur"
+        case "$DC_PICK" in
+            keep)
+                ok "Keeping the current domain: $cur"; pause; return ;;
+            auto)
+                if auto_domain_apply; then pause; return; fi
+                warn "Auto subdomain is unavailable right now — falling back to manual domain entry." ;;
+            manual) ;;   # fall through to the manual flow below, pre-filled with $cur
+        esac
+    elif domain_choice; then
+        if auto_domain_apply; then pause; return; fi
+        warn "Auto subdomain is unavailable right now — falling back to manual domain entry."
+    fi
     if origin_active && [[ ! -s "$CF_TOKEN_FILE" && -z "$CF_TOKEN" ]]; then
         ui_title "CERTIFICATE"; ui_kv "Mode" "Cloudflare Origin CA"; ui_kv "Certbot" "off"; ui_bot
         ui_copyline "SWITCH TO LET'S ENCRYPT" "rm $APP_DIR/.origin_cert && touch $APP_DIR/.no_origin_ca"
         pause; return
     fi
-    ui_in "Domain" d
+    ui_in "Domain [$cur]" d; d="${d:-$cur}"
     d="$(clean_domain "$d")"
     if cf_ask_token "$d"; then cf_main_record "$d"; fi
     if cf_issue_origin_cert "$d"; then pause; return; fi
@@ -1086,7 +1456,7 @@ domain_setup() {
     email=""
     info "Requesting certificate..."
     if issue_ssl "$d" "$email" >>"$LOG_FILE" 2>&1; then
-        if fallback_active; then warn "Temporary certificate active (retry every 15 min)."
+        if fallback_active; then warn "Emergency certificate active (retried hourly)."
         else ok "SSL installed for $d"; fi
     else
         if ! ssl_fail_hint; then
@@ -1136,11 +1506,12 @@ main() {
     if [[ "$1" == "--backup"  ]]; then create_backup full && exit 0; exit 1; fi
     case "$1" in
         --auto-backup|--tg-backup) pro_auto_backup; exit $? ;;
+        --backup-now)      pro_manual_backup; exit $? ;;
         --watchdog)  pro_watchdog_run; exit 0 ;;
         --renew-ssl) pro_renew_ssl; exit $? ;;
         --daily-vip-maintenance) pro_daily_maintenance; exit $? ;;
         --post-boot) pro_post_boot; exit 0 ;;
-        --debounce-backup) debounce_run; exit $? ;;
+        --debounce-backup) exit 0 ;;                 # retired: the instant watcher is gone
         --shutdown-backup) shutdown_backup; exit $? ;;
         --vps-check|--vps-short) exit 0 ;;             # retired: ignore a leftover cron job or old bot
         --ssl-retry)       ssl_retry_run; exit $? ;;
@@ -1243,7 +1614,7 @@ ssh_is_expired() {
     t=$(( $(date +%s) / 86400 ))
     (( d <= t ))       # same rule as the system: no login from the expiry date on
 }
-ssh_online() { local c; c="$(pgrep -fc "^sshd: ${1}(@.*)?\$" 2>/dev/null)"; echo "${c:-0}"; }
+ssh_online() { local c; c="$(pgrep -fc "^sshd(-session)?: ${1}(@.*)?\$" 2>/dev/null)"; echo "${c:-0}"; }
 
 ssh_limit_get() { local v; v="$(eg limit-get ssh "$1" 2>/dev/null)"; [[ "$v" =~ ^[1-9][0-9]*$ ]] && echo "$v"; }
 ssh_limit_set() { eg limit-set ssh "$1" "$2"; }    # user n   (0 = no limit)
@@ -1671,33 +2042,43 @@ dm_install() {
 dm_renew() {
     ui_page "DOMAIN & SSL › RENEW"
     if origin_active; then ui_title "CERTIFICATE"; ui_kv "Mode" "Origin CA"; ui_kv "Renewal" "not needed"; ui_bot; pause; return; fi
-    certbot renew --no-random-sleep-on-renew 2>&1 | tail -12 | ui_block "CERTBOT"
-    (( PIPESTATUS[0] == 0 )) && systemctl reload nginx 2>/dev/null
+    info "Renewing..."
+    if SSL_FORCE=1 reissue_all; then ok "Certificate renewed ($(ssl_mode))."
+    else err "Renewal failed."; tail -8 "$LOG_FILE" | ui_block "LOG"; fi
     pause
 }
 
 dm_auto() {
     ui_page "DOMAIN & SSL › AUTO-RENEW"
     if origin_active; then ui_title "AUTO-RENEW"; ui_kv "Mode" "Origin CA"; ui_kv "Timer" "off"; ui_bot; pause; return; fi
-    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-    install_cert_hook; pro_install_ssl_hooks
-    systemctl enable --now certbot.timer >/dev/null 2>&1
-    ui_title "certbot.timer"
-    ui_kv "Active" "$(systemctl is-active certbot.timer 2>/dev/null)"
-    ui_kv "Enabled" "$(systemctl is-enabled certbot.timer 2>/dev/null)"
+    acme_install >>"$LOG_FILE" 2>&1 && pro_install_ssl_cron
+    ui_title "AUTO-RENEW"
+    ui_kv "acme.sh" "$([[ -x "$ACME_HOME/acme.sh" ]] && echo installed || echo missing)"
+    ui_kv "Daily check" "$([[ -f "$SSL_CRON" ]] && echo "03:00" || echo off)"
     ui_bot
-    confirm "Run a dry-run renewal test?" && certbot renew --dry-run 2>&1 | tail -8 | ui_block "DRY RUN"
+    confirm "Run a renewal pre-check?" && ssl_precheck
     pause
+}
+
+ssl_precheck() {   # DNS + HTTP-01 path, without spending a CA request
+    local d t; d="$(get_domain)"
+    [[ -n "$d" ]] || { err "Set the main domain first."; return 1; }
+    check_domain_dns "$d" || return 1
+    t="eyad-$RANDOM$RANDOM"
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge" && echo "$t" > "$ACME_WEBROOT/.well-known/acme-challenge/$t"
+    if [[ "$(curl -s --max-time 8 "http://$d/.well-known/acme-challenge/$t")" == "$t" ]]; then ok "HTTP-01 path is reachable."
+    else err "HTTP-01 path is not reachable on port 80."; fi
+    rm -f "$ACME_WEBROOT/.well-known/acme-challenge/$t"
 }
 
 dm_expiry() {
     local c d end left n=0
     ui_page "DOMAIN & SSL › CERTIFICATES"
     ui_title "CERTIFICATES"
-    for c in /etc/letsencrypt/live/*/cert.pem; do
+    for c in "$SSL_FULLCHAIN"; do
         [[ -f "$c" ]] || continue
         (( n )) && ui_blank; n=$((n+1))
-        d="$(basename "$(dirname "$c")")"
+        d="$(get_domain)"
         end="$(openssl x509 -enddate -noout -in "$c" | cut -d= -f2)"
         left=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
         if (( left < 15 )); then ui_row "${R}▲ $d${N}"; else ui_row "${G}● $d${N}"; fi
@@ -1783,7 +2164,7 @@ mon_services() {
     local s st
     ui_page "MONITOR › SERVICES"
     ui_title "SERVICES"
-    for s in xray nginx haproxy ssh eyad-ws-ssh eyad-udpgw eyad-hysteria eyadtech-limiter fail2ban ufw cron certbot.timer; do
+    for s in xray nginx haproxy ssh eyad-ws-ssh eyad-udpgw eyad-hysteria eyadtech-limiter fail2ban ufw cron; do
         st="$(systemctl is-active "$s" 2>/dev/null)"
         if [[ "$st" == "active" ]]; then ui_check ok "$s"; else ui_check skip "$s · ${st:-not installed}"; fi
     done
@@ -2418,7 +2799,7 @@ tools_services() {
     local s a
     ui_page "SYSTEM SERVICES"
     ui_title "SERVICES"
-    for s in $SVC_LIST ufw cron certbot.timer; do ui_kv "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
+    for s in $SVC_LIST ufw cron; do ui_kv "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
     ui_bot
     ui_in "Service name [back]" s; [[ -z "$s" || "$s" == 0 || "$s" == menu ]] && return
     [[ "$s" =~ ^[A-Za-z0-9@._-]+$ ]] || { err "Invalid name."; pause; return; }
@@ -2451,10 +2832,10 @@ tools_report() {
         echo "Uptime   : $(uptime -p)   Load: $(cut -d' ' -f1-3 /proc/loadavg)"
         echo "RAM      : $(free -m | awk '/^Mem:/{print $3"/"$2" MB"}')   Disk: $(df -h / | awk 'NR==2{print $3"/"$2" ("$5")"}')"
         echo; echo "Accounts : SSH=$(count_ssh) VMESS=$(count_xray vmess-ws) VLESS=$(count_xray vless-ws) TROJAN=$(count_xray trojan-ws) SS=$(count_xray ss-ws)"
-        echo; echo "Services :"; for s in $SVC_LIST ufw certbot.timer; do printf "  %-16s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
+        echo; echo "Services :"; for s in $SVC_LIST ufw; do printf "  %-16s %s\n" "$s" "$(systemctl is-active "$s" 2>/dev/null)"; done
         echo; echo "Listening ports:"; ss -tulpn 2>/dev/null | awk 'NR>1{print "  "$1, $5}'
         echo; echo "Firewall:"; ufw status 2>/dev/null | sed 's/^/  /'
-        echo; echo "Certificates:"; for s in /etc/letsencrypt/live/*/cert.pem; do [[ -f "$s" ]] && echo "  $(basename "$(dirname "$s")"): $(openssl x509 -enddate -noout -in "$s")"; done
+        echo; echo "Certificates:"; [[ -s "$SSL_FULLCHAIN" ]] && echo "  $(get_domain) [$(ssl_mode)]: $(openssl x509 -enddate -noout -in "$SSL_FULLCHAIN")"
         echo; echo "Failed login attempts (top 5 IPs):"; fail_ips | head -5 | awk '{print "  "$1" "$2}'
     } > "$f"
     chmod 600 "$f"
@@ -2758,11 +3139,13 @@ ui_progress() {   # <done> <total>
 ui_phase() { echo; printf '  %b %s %b\n' "$BGC" "$1" "$N"; }
 tls_badge() {
     if [[ -z "$(get_domain)" ]] || ! has_tls; then printf '%b NO TLS %b' "$BG_BAD" "$N"
-    elif fallback_active; then printf '%b TEMP CERT %b' "$BG_WARN" "$N"
+    elif fallback_active; then printf '%b TLS FALLBACK %b' "$BG_AMBER" "$N"
     elif ! tls_up; then printf '%b TLS DOWN %b' "$BG_BAD" "$N"
+    elif ! openssl x509 -checkend 0 -noout -in "$SSL_FULLCHAIN" >/dev/null 2>&1; then printf '%b TLS EXPIRED %b' "$BG_BAD" "$N"
     elif origin_active; then printf '%b ORIGIN TLS %b' "$BG_OK" "$N"
     else printf '%b TLS OK %b' "$BG_OK" "$N"; fi
 }
+
 ui_welcome() {   # first-boot screen
     local os
     os="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
@@ -3009,48 +3392,182 @@ ui_val()  { printf '%b%s%b\n' "$1" "$2" "$N"; }   # copy-ready: no border, no in
 # ============================================================================
 #  HAProxy front on 443 / 8443
 #     TLS + WebSocket (VLESS / VMess / Trojan / SS / SSH-WS)  and  SSH over SSL
-#     certbot only issues the certificate (webroot) - it never edits Nginx.
+#     certificates come from $SSL_DIR (acme.sh issues them, it never edits Nginx).
 # ============================================================================
-HAP_PEM="/etc/haproxy/certs/eyad.pem"
+HAP_PEM="/etc/eyadtech/ssl/haproxy.pem"
+OLD_HAP_PEM="/etc/haproxy/certs/eyad.pem"   # pre-unified location, imported once
 HAP_CFG="/etc/haproxy/haproxy.cfg"
 
 
 build_haproxy_pem() {
-    local d live; d="$(get_domain)"; live="/etc/letsencrypt/live/$d"
-    if origin_active && [[ ! -s "$HAP_PEM" && -s "$APP_DIR/origin.pem" ]]; then      # restored server
-        pem_install "$APP_DIR/origin.pem" /dev/null
-    fi
-    origin_active && [[ -f "$HAP_PEM" ]] && { pem_perms; return 0; }   # Origin mode: eyad.pem is the source of truth
-    if fallback_active; then
-        [[ -s "$HAP_PEM" ]] || ssl_selfsigned_pem "$d" || return 1
-        pem_perms; return 0
-    fi
-    [[ -f "$live/fullchain.pem" && -f "$live/privkey.pem" ]] || return 1
-    mkdir -p /etc/haproxy/certs
-    ( umask 027; cat "$live/fullchain.pem" "$live/privkey.pem" > "$HAP_PEM.new" ) || return 1
-    mv -f "$HAP_PEM.new" "$HAP_PEM"
-    if getent group haproxy >/dev/null 2>&1; then chgrp haproxy "$HAP_PEM" /etc/haproxy/certs; fi
-    chmod 640 "$HAP_PEM"; chmod 750 /etc/haproxy/certs
+    ssl_migrate
+    if fallback_active && [[ ! -s "$HAP_PEM" ]]; then ssl_selfsigned_pem "$(get_domain)" || return 1; fi
+    [[ -s "$HAP_PEM" ]] && pem_perms
 }
 
-install_cert_hook() {
-    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-    cat > /etc/letsencrypt/renewal-hooks/deploy/eyad-haproxy.sh <<'HOOKEOF'
-#!/bin/sh
-# EYAD TECH: rebuild the HAProxy certificate after every renewal
-[ -f /etc/eyadtech/.origin_cert ] && exit 0
-D="$(tr -d '[:space:]' < /etc/eyadtech_domain 2>/dev/null)"
-L="/etc/letsencrypt/live/$D"
-[ -n "$D" ] && [ -f "$L/fullchain.pem" ] || exit 0
-( umask 027; cat "$L/fullchain.pem" "$L/privkey.pem" > /etc/haproxy/certs/eyad.pem.new ) \
-  && mv -f /etc/haproxy/certs/eyad.pem.new /etc/haproxy/certs/eyad.pem
-getent group haproxy >/dev/null 2>&1 && chgrp haproxy /etc/haproxy/certs/eyad.pem
-chmod 640 /etc/haproxy/certs/eyad.pem
-rm -f /etc/eyadtech/.fallback_cert /etc/cron.d/eyadtech-ssl-retry
-systemctl reload haproxy 2>/dev/null
+install_cert_hook() {   # the deploy helper; old Certbot hooks would write to retired paths
+    rm -f /etc/letsencrypt/renewal-hooks/deploy/eyad-haproxy.sh /etc/letsencrypt/renewal-hooks/deploy/eyad-reload.sh
+    ssl_write_deploy
+}
+
+ssl_write_deploy() {   # one helper for every install / renewal: validate, swap files, reload services
+    mkdir -p "${SSL_DEPLOY%/*}" "$SSL_DIR/incoming" "${SSL_MODE_FILE%/*}" || return 1
+    chmod 700 "$SSL_DIR" "$SSL_DIR/incoming"
+    {
+        echo '#!/bin/bash'
+        echo '# generated by EYAD TECH: eyad-ssl-deploy <mode> [fullchain key]'
+        printf 'D=%q\nMODE_FILE=%q\nAPP=%q\nRETRY=%q\n' "$SSL_DIR" "$SSL_MODE_FILE" "$APP_DIR" "/etc/cron.d/eyadtech-ssl-retry"
+        cat <<'DEPLOY'
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+mode="$1"; crt="${2:-$D/incoming/fullchain.pem}"; key="${3:-$D/incoming/privkey.pem}"
+umask 077
+exec 9>"$D/.lock"; flock -w 60 9 || exit 1
+a="$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null)"
+b="$(openssl pkey -in "$key" -pubout 2>/dev/null)"
+[[ -n "$a" && "$a" == "$b" ]] || { echo "eyad-ssl-deploy: certificate and key do not match"; exit 1; }
+cat "$crt" > "$D/.fullchain.new" && cat "$key" > "$D/.privkey.new" &&
+    { cat "$crt"; echo; cat "$key"; } | sed '/^$/d' > "$D/.haproxy.new" || exit 1
+mv -f "$D/.fullchain.new" "$D/fullchain.pem" && mv -f "$D/.privkey.new" "$D/privkey.pem" &&
+    mv -f "$D/.haproxy.new" "$D/haproxy.pem" || exit 1
+mkdir -p "${MODE_FILE%/*}"; echo "$mode" > "$MODE_FILE"
+touch "${MODE_FILE%/*}/backup.dirty"
+[[ "$mode" == fallback ]] || rm -f "$APP/.fallback_cert" "$RETRY"
+nginx -t >/dev/null 2>&1 && systemctl try-reload-or-restart nginx
+haproxy -c -q -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1 && systemctl try-reload-or-restart haproxy
+systemctl try-restart xray 2>/dev/null          # Xray has no reload: clients reconnect
+systemctl try-restart eyad-hysteria 2>/dev/null
+systemctl is-active --quiet stunnel4 && systemctl try-reload-or-restart stunnel4
 exit 0
-HOOKEOF
-    chmod +x /etc/letsencrypt/renewal-hooks/deploy/eyad-haproxy.sh
+DEPLOY
+    } > "$SSL_DEPLOY.new" && chmod 700 "$SSL_DEPLOY.new" && mv -f "$SSL_DEPLOY.new" "$SSL_DEPLOY"
+}
+
+cert_mode_of() {   # <certificate> : mode guessed from the issuer
+    case "$(openssl x509 -noout -issuer -in "$1" 2>/dev/null)" in
+        *"Let's Encrypt"*) echo letsencrypt ;;
+        *ZeroSSL*)         echo zerossl ;;
+        *CloudFlare*|*Cloudflare*) echo origin ;;
+        *)                 echo fallback ;;
+    esac
+}
+
+ssl_mode() {
+    local m=""
+    [[ -r "$SSL_MODE_FILE" ]] && read -r m < "$SSL_MODE_FILE"
+    if [[ -z "$m" && -s "$SSL_FULLCHAIN" ]]; then m="$(cert_mode_of "$SSL_FULLCHAIN")"; fi   # restored server
+    echo "$m"
+}
+
+ssl_trusted_valid() {   # <domain> [seconds] : a real CA certificate for this name is active
+    case "$(ssl_mode)" in letsencrypt|zerossl) ;; *) return 1 ;; esac
+    openssl x509 -checkend "${2:-0}" -noout -in "$SSL_FULLCHAIN" >/dev/null 2>&1 &&
+        openssl x509 -noout -checkhost "$1" -in "$SSL_FULLCHAIN" 2>/dev/null | grep -q 'does match'
+}
+
+ssl_migrate() {   # import a certificate from the old locations, so upgrades keep TLS up
+    [[ -s "$SSL_FULLCHAIN" && -s "$SSL_KEY" && -s "$HAP_PEM" ]] && return 0
+    local d live src="" tmp mode
+    d="$(get_domain)"; [[ -n "$d" ]] || return 0
+    ssl_write_deploy || return 1
+    live="/etc/letsencrypt/live/$d"
+    if ! origin_active && openssl x509 -checkend 0 -noout -in "$live/fullchain.pem" >/dev/null 2>&1; then
+        "$SSL_DEPLOY" letsencrypt "$live/fullchain.pem" "$live/privkey.pem"; return
+    fi
+    if origin_active && [[ -s "$APP_DIR/origin.pem" ]]; then src="$APP_DIR/origin.pem"
+    elif [[ -s "$OLD_HAP_PEM" ]]; then src="$OLD_HAP_PEM"; fi
+    [[ -n "$src" ]] || return 0
+    tmp="$(mktemp -d)" || return 1
+    sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$src" > "$tmp/crt"
+    openssl pkey -in "$src" -out "$tmp/key" 2>/dev/null
+    mode="$(cert_mode_of "$tmp/crt")"; origin_active && mode=origin
+    "$SSL_DEPLOY" "$mode" "$tmp/crt" "$tmp/key"
+    [[ "$mode" == fallback ]] && ssl_retry_on
+    rm -rf "$tmp"
+}
+
+# ------------------------------ acme.sh --------------------------------------
+acme() {   # cron-safe acme.sh call with a hard time limit
+    env -u SUDO_COMMAND -u SUDO_USER -u SUDO_UID -u SUDO_GID HOME=/root \
+        timeout 240 "$ACME_HOME/acme.sh" --home "$ACME_HOME" "$@"
+}
+
+acme_install() {
+    [[ -x "$ACME_HOME/acme.sh" ]] && return 0
+    ensure_pkg cron crontab; ensure_pkg socat socat; ensure_pkg openssl openssl
+    local tmp; tmp="$(mktemp -d)" || return 1
+    if curl -fsSL --max-time 90 "https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_VERSION}.tar.gz" \
+            | tar -xz -C "$tmp"; then
+        ( cd "$tmp/acme.sh-$ACME_VERSION" && env -u SUDO_COMMAND -u SUDO_USER -u SUDO_UID -u SUDO_GID HOME=/root \
+              ./acme.sh --install --home "$ACME_HOME" )
+    fi
+    rm -rf "$tmp"
+    [[ -x "$ACME_HOME/acme.sh" ]]
+}
+
+acme_issue() {   # <server> <domain>...  : webroot first, standalone (port 80 freed) second
+    local server="$1" d rc u; shift
+    local -a dargs=() force=() stopped=()
+    for d in "$@"; do dargs+=(-d "$d"); done
+    [[ -n "${SSL_FORCE:-}" ]] && force=(--force)
+    mkdir -p "$ACME_WEBROOT/.well-known/acme-challenge"
+    acme --issue "${dargs[@]}" --server "$server" --keylength ec-256 --webroot "$ACME_WEBROOT" "${force[@]}"
+    rc=$?
+    (( rc == 0 || rc == 2 )) && return 0          # 2 = still valid, nothing to renew
+    echo "Webroot failed ($server): retrying standalone"
+    for u in nginx apache2; do
+        systemctl is-active --quiet "$u" 2>/dev/null && { systemctl stop "$u"; stopped+=("$u"); }
+    done
+    acme --issue "${dargs[@]}" --server "$server" --keylength ec-256 --standalone \
+        --pre-hook "systemctl stop nginx || true" --post-hook "systemctl start nginx || true" "${force[@]}"
+    rc=$?
+    for u in "${stopped[@]}"; do systemctl start "$u"; done
+    (( rc == 0 || rc == 2 ))
+}
+
+acme_deploy() {   # <domain> : install to the managed directory; --reloadcmd is reused by every auto-renewal
+    local d="$1" mode=letsencrypt old=""
+    grep -q '^Le_API=.*zerossl' "$ACME_HOME/${d}_ecc/$d.conf" 2>/dev/null && mode=zerossl
+    acme --install-cert -d "$d" --ecc \
+        --key-file "$SSL_DIR/incoming/privkey.pem" --fullchain-file "$SSL_DIR/incoming/fullchain.pem" \
+        --reloadcmd "$SSL_DEPLOY $mode" || return 1
+    [[ -r "$SSL_DIR/acme_domain" ]] && read -r old < "$SSL_DIR/acme_domain"
+    [[ -n "$old" && "$old" != "$d" ]] && acme --remove -d "$old" --ecc   # an old domain must not overwrite the new one
+    echo "$d" > "$SSL_DIR/acme_domain"
+    ssl_trusted_valid "$d"
+}
+
+acme_forget() {   # stop acme.sh from renewing over an Origin certificate
+    local old=""
+    [[ -r "$SSL_DIR/acme_domain" ]] && read -r old < "$SSL_DIR/acme_domain"
+    [[ -n "$old" && -x "$ACME_HOME/acme.sh" ]] && acme --remove -d "$old" --ecc >/dev/null 2>&1
+    rm -f "$SSL_DIR/acme_domain"
+}
+
+install_ssl_with_fallback() {   # <domain> [extra domains...]  : Let's Encrypt -> ZeroSSL -> local ECDSA
+    local d="$1" server prev
+    save_on_change_backup
+    ssl_write_deploy || return 1
+    if acme_install; then
+        for server in letsencrypt zerossl; do
+            [[ "$server" == zerossl ]] && acme --register-account -m "admin@${d}" --server zerossl
+            echo "SSL: trying $server for $*"
+            if acme_issue "$server" "$@" && acme_deploy "$d"; then
+                ssl_retry_off
+                pro_install_ssl_cron >/dev/null 2>&1
+                systemctl disable --now certbot.timer >/dev/null 2>&1   # retired: acme.sh renews now
+                return 0
+            fi
+        done
+    else
+        echo "acme.sh could not be installed"
+    fi
+    # never replace a certificate that still works with a self-signed one
+    prev="$(get_domain)"
+    if ssl_trusted_valid "$d" || { [[ -n "$prev" ]] && ssl_trusted_valid "$prev"; }; then
+        echo "Both CAs failed: the current trusted certificate stays in place"; return 1
+    fi
+    echo "Both CAs failed: installing the emergency local certificate (retried hourly)"
+    ssl_fallback_cert "$d"
 }
 
 write_haproxy_cfg() {   # -> $HAP_CFG.new
@@ -3108,6 +3625,7 @@ write_haproxy_cfg() {   # -> $HAP_CFG.new
 
 
 refresh_nginx() {
+    ssl_migrate
     local names; names="$(domains_all | tr '\n' ' ')"
     write_nginx_conf "${names:-_}" || return 1
     haproxy_apply
@@ -3139,49 +3657,35 @@ issue_ssl() {   # issue_ssl <domain> [email]
             rm -f "$APP_DIR/.origin_cert" "$APP_DIR/origin.pem"
             issue_ssl "$d" "$email"; return $?
         fi
-        echo "Origin certificate mode is ON: Certbot is skipped (delete $APP_DIR/.origin_cert to use Let's Encrypt)"; return 1
+        echo "Origin certificate mode is ON: no CA request (delete $APP_DIR/.origin_cert to use Let's Encrypt)"; return 1
     fi
-    local -a mail_opt=(--register-unsafely-without-email)
-    [[ -n "$email" ]] && mail_opt=(-m "$email")
     prev="$(get_domain)"
-    mkdir -p /var/www/eyad-acme
-    # a valid certificate for this exact domain already exists (e.g. earlier attempts): reuse it, no new request
-    if [[ -s "/etc/letsencrypt/live/$d/fullchain.pem" ]] \
-       && openssl x509 -checkend 604800 -noout -in "/etc/letsencrypt/live/$d/fullchain.pem" >/dev/null 2>&1; then
-        write_nginx_conf "$d" && echo "$d" > "$DOMAIN_FILE" && { ssl_retry_off; haproxy_apply; return $?; }
-    fi
-    if write_nginx_conf "$d" &&
-       certbot certonly --webroot -w /var/www/eyad-acme --cert-name "$d" -d "$d" \
-           --non-interactive --agree-tos "${mail_opt[@]}"; then
-        echo "$d" > "$DOMAIN_FILE"; ssl_retry_off
-        certbot reconfigure --cert-name "$d" --authenticator webroot --installer none \
-            --webroot-path /var/www/eyad-acme --non-interactive >/dev/null 2>&1 || true
-        haproxy_apply
-        return $?
-    fi
-    if [[ -n "$prev" && -f "/etc/letsencrypt/live/$prev/fullchain.pem" ]]; then
-        write_nginx_conf "$prev"; haproxy_apply
+    mkdir -p "$ACME_WEBROOT"
+    ssl_migrate
+    write_nginx_conf "$d" || return 1
+    if ! ssl_trusted_valid "$d" 604800 && ! install_ssl_with_fallback "$d"; then
+        [[ -n "$prev" ]] && { write_nginx_conf "$prev"; haproxy_apply; }
         return 1                 # a working trusted certificate stays in place
     fi
-    echo "Certbot failed: installing a temporary certificate, retrying every 15 minutes"
-    ssl_fallback_cert "$d"
+    echo "$d" > "$DOMAIN_FILE"
+    haproxy_apply
 }
 
 reissue_all() {   # Nginx server_name + one certificate for main + extra domains
     save_on_change_backup
-    local p names="" d
+    local p d
     if origin_active; then
-        echo "Origin certificate mode is ON: Certbot is skipped (delete $APP_DIR/.origin_cert to use Let's Encrypt)"; return 1
+        echo "Origin certificate mode is ON: no CA request (delete $APP_DIR/.origin_cert to use Let's Encrypt)"; return 1
     fi
-    local -a dargs=() mail_opt=(--register-unsafely-without-email)
+    local -a names=()
     p="$(get_domain)"; [[ -z "$p" ]] && { err "Set the main domain first."; return 1; }
-    for d in $(domains_all); do names+="$d "; dargs+=(-d "$d"); done
-    mkdir -p /var/www/eyad-acme
-    write_nginx_conf "${names% }" >>"$LOG_FILE" 2>&1 || return 1
-    certbot certonly --webroot -w /var/www/eyad-acme --cert-name "$p" "${dargs[@]}" --expand \
-        --non-interactive --agree-tos "${mail_opt[@]}" >>"$LOG_FILE" 2>&1 || return 1
-    ssl_retry_off
+    names=("$p")
+    for d in $(domains_all); do [[ "$d" == "$p" ]] || names+=("$d"); done
+    mkdir -p "$ACME_WEBROOT"
+    write_nginx_conf "${names[*]}" >>"$LOG_FILE" 2>&1 || return 1
+    install_ssl_with_fallback "${names[@]}" >>"$LOG_FILE" 2>&1 || return 1
     haproxy_apply >>"$LOG_FILE" 2>&1
+    for d in "${names[@]}"; do ssl_trusted_valid "$d" || return 1; done
 }
 
 # ------------------------------ SELF-TEST -----------------------------------
@@ -3262,7 +3766,7 @@ selftest_run() {
     done
     ui_sec "CONFIG & TLS"
     if has_tls; then
-        ui_kv "Cert" "$(openssl x509 -enddate -noout -in "$(pem_cert_active && echo "$HAP_PEM" || echo "/etc/letsencrypt/live/$(get_domain)/cert.pem")" 2>/dev/null | sed 's/notAfter=/expires /')"
+        ui_kv "Cert" "$(openssl x509 -enddate -noout -in "$SSL_FULLCHAIN" 2>/dev/null | sed 's/notAfter=/expires /')"
         if systemctl is-active --quiet haproxy 2>/dev/null; then ui_check ok "haproxy"
         else
             ui_check fail "haproxy"; bad=$((bad+1))
@@ -3723,12 +4227,13 @@ domain_menu() {
     local c
     while true; do
         ui_page "DOMAIN & SSL"
-        ui_opts "1:Set main domain + SSL" "2:Add extra domain" "3:Remove extra domain" "4:List domains" "5:Check DNS records" "6:Verify domain → server" "7:Install / re-issue SSL" "8:Renew SSL now" "9:Auto-renew" "10:Certificate expiry" "11:Check HTTPS"
+        ui_opts "1:Set main domain + SSL" "2:Add extra domain" "3:Remove extra domain" "4:List domains" "5:Check DNS records" "6:Verify domain → server" "7:Install / re-issue SSL" "8:Renew SSL now" "9:Auto-renew" "10:Certificate expiry" "11:Check HTTPS" "12:Auto subdomain (view / regenerate)" "13:Remove auto subdomain DNS"
         ui_select c
         case "$c" in
             1) domain_setup ;; 2) dm_add ;; 3) dm_remove ;; 4) dm_list ;;
             5) dm_dns ;; 6) dm_verify ;; 7) dm_install ;; 8) dm_renew ;;
             9) dm_auto ;; 10) dm_expiry ;; 11) dm_https ;;
+            12) dm_auto_sub ;; 13) dm_auto_remove ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
@@ -4096,6 +4601,7 @@ _haproxy_try_once() {
 
 haproxy_apply() {   # (re)build the TLS front end; never leaves 443 closed when a certificate exists
     save_on_change_backup
+    ssl_migrate
     local names; names="$(domains_all | tr '\n' ' ')"
     hy_sync_cert >/dev/null 2>&1
     if ! has_tls; then rm -f "$APP_DIR/.tls_fallback"; systemctl disable --now haproxy >/dev/null 2>&1; return 0; fi
@@ -4117,19 +4623,13 @@ haproxy_apply() {   # (re)build the TLS front end; never leaves 443 closed when 
 # ============================================================================
 SSL_RETRY_CRON="/etc/cron.d/eyadtech-ssl-retry"
 
-fallback_active() { [[ -f "$APP_DIR/.fallback_cert" ]]; }
+fallback_active() { [[ "$(ssl_mode)" == fallback ]]; }
 pem_cert_active() { { origin_active || fallback_active; } && [[ -s "$HAP_PEM" ]]; }
 
-pem_perms() {
-    if getent group haproxy >/dev/null 2>&1; then chgrp haproxy "$HAP_PEM" /etc/haproxy/certs; fi
-    chmod 640 "$HAP_PEM"; chmod 750 /etc/haproxy/certs
-}
+pem_perms() { chmod 600 "$HAP_PEM" "$SSL_KEY" 2>/dev/null; return 0; }
 
-pem_install() {   # pem_install <cert> <key>
-    mkdir -p /etc/haproxy/certs || return 1
-    ( umask 027; { cat "$1"; echo; cat "$2"; } | sed '/^$/d' > "$HAP_PEM.new" ) || return 1
-    mv -f "$HAP_PEM.new" "$HAP_PEM" || return 1
-    pem_perms
+pem_install() {   # pem_install <cert> <key> <mode>
+    ssl_write_deploy && "$SSL_DEPLOY" "${3:-origin}" "$1" "$2"
 }
 
 pem_apply() {   # <domain> : point Nginx + HAProxy at the new certificate (only once the server is installed)
@@ -4165,11 +4665,11 @@ print(r["result"]["certificate"].strip())' > "$tmp/crt" 2>"$tmp/err"; then
         warn "Origin CA not issued: $(tail -n1 "$tmp/err")"
         rm -rf "$tmp"; return 1
     fi
-    openssl x509 -noout -in "$tmp/crt" >/dev/null 2>&1 && pem_install "$tmp/crt" "$tmp/key" || { rm -rf "$tmp"; return 1; }
+    openssl x509 -noout -in "$tmp/crt" >/dev/null 2>&1 && pem_install "$tmp/crt" "$tmp/key" origin || { rm -rf "$tmp"; return 1; }
     rm -rf "$tmp"
     mkdir -p "$APP_DIR"
     ( umask 077; cp -f "$HAP_PEM" "$APP_DIR/origin.pem" )    # travels inside backups / migrations
-    touch "$APP_DIR/.origin_cert"; ssl_retry_off
+    touch "$APP_DIR/.origin_cert"; ssl_retry_off; acme_forget
     echo "$d" > "$DOMAIN_FILE"
     ok "Cloudflare Origin certificate installed for $d and *.$d (15 years)"
     ui_title "ORIGIN CERTIFICATE"; ui_kv "Trusted by" "Cloudflare only"; ui_kv "DNS only" "needs allow insecure"; ui_bot
@@ -4178,25 +4678,29 @@ print(r["result"]["certificate"].strip())' > "$tmp/crt" 2>"$tmp/err"; then
     return 0
 }
 
-ssl_selfsigned_pem() {   # <domain> : 10-year ECDSA certificate straight into $HAP_PEM
-    local d="$1" tmp
+ssl_selfsigned_pem() {   # <domain> : emergency ECDSA P-256 certificate
+    local d="$1" tmp rc
     tmp="$(mktemp -d)" || return 1
     ( umask 077
-      openssl ecparam -name prime256v1 -genkey -noout -out "$tmp/key" &&
-      openssl req -x509 -new -sha256 -key "$tmp/key" -days 3650 -subj "/CN=$d" -out "$tmp/crt" ) >/dev/null 2>&1 \
-        && pem_install "$tmp/crt" "$tmp/key"
-    local rc=$?
+      openssl ecparam -genkey -name prime256v1 -noout -out "$tmp/key" &&
+      openssl req -x509 -new -sha256 -key "$tmp/key" -days 3650 -subj "/CN=${d:0:64}" \
+          -addext "subjectAltName=DNS:$d" -out "$tmp/crt" ) >/dev/null 2>&1 \
+        && pem_install "$tmp/crt" "$tmp/key" fallback
+    rc=$?
     rm -rf "$tmp"; return $rc
 }
 
-ssl_fallback_cert() {   # <domain> : keep 443 open and retry Let's Encrypt every 15 minutes
+ssl_retry_on() {   # hourly: stays below the CA's failed-validation limit
+    printf 'PATH=%s\n17 * * * * root /usr/local/bin/menu --ssl-retry >/dev/null 2>&1\n' "$PATH" > "$SSL_RETRY_CRON"
+    chmod 644 "$SSL_RETRY_CRON"
+}
+
+ssl_fallback_cert() {   # <domain> : keep 443 open and keep trying for a trusted certificate
     local d="$1"
     ssl_selfsigned_pem "$d" || return 1
-    mkdir -p "$APP_DIR"; touch "$APP_DIR/.fallback_cert"
+    mkdir -p "$APP_DIR"
     echo "$d" > "$DOMAIN_FILE"
-    printf 'PATH=%s\n*/15 * * * * root /usr/local/bin/menu --ssl-retry >/dev/null 2>&1\n' "$PATH" > "$SSL_RETRY_CRON"
-    chmod 644 "$SSL_RETRY_CRON"
-    write_nginx_conf "$d" && haproxy_apply
+    ssl_retry_on
 }
 
 ssl_retry_run() {   # CLI: menu --ssl-retry
@@ -4204,10 +4708,10 @@ ssl_retry_run() {   # CLI: menu --ssl-retry
     exec 8>/run/eyadtech-ssl-retry.lock; flock -n 8 || return 0
     fallback_active || { rm -f "$SSL_RETRY_CRON"; return 0; }
     d="$(get_domain)"; [[ -n "$d" ]] || return 1
-    check_domain_dns "$d" >/dev/null 2>&1 || return 1     # do not burn Let's Encrypt attempts before DNS is ready
+    check_domain_dns "$d" >/dev/null 2>&1 || return 1     # do not burn CA attempts before DNS is ready
     issue_ssl "$d" "" >>"$LOG_FILE" 2>&1
     fallback_active && return 1
-    pro_tg_ready && pro_tg_message "✅ <b>SSL ready</b>: Let's Encrypt replaced the temporary certificate for <code>$(pro_html "$d")</code>"
+    pro_tg_ready && pro_tg_message "✅ <b>SSL ready</b>: a trusted certificate replaced the emergency one for <code>$(pro_html "$d")</code>"
     return 0
 }
 
@@ -5490,7 +5994,7 @@ WD_SCRIPT="$APP_DIR/watchdog.sh"
 WD_LOG="/var/log/eyadtech_watchdog.log"
 WD_PAUSE="$APP_DIR/.watchdog_paused"
 WD_CRON="/etc/cron.d/eyadtech-watchdog"
-AB_CRON="/etc/cron.d/eyadtech-autobackup"
+AB_CRON="/etc/cron.d/eyad-backup"
 SSL_CRON="/etc/cron.d/eyadtech-ssl"
 PRO_LOCK="/run/eyadtech-pro.lock"             # shared: the watchdog stays out during a restore
 STUNNEL_PEM="/etc/stunnel/stunnel.pem"
@@ -5576,6 +6080,7 @@ pro_telegram_setup() {
     LIMIT_GRACE="$NUM"
     pro_save_env
     ok "Saved. Keep the backup password: a new VPS needs it."
+    pro_schedule_write && ok "Automatic backup every 48 hours, sent only when something changed."
     confirm "Send a test message now?" && pro_test_message
     pause
 }
@@ -5660,44 +6165,60 @@ _pro_send_backup() {    # document first, then the copyable migration code
     return 0
 }
 
-pro_auto_backup() {     # CLI: menu --auto-backup
-    if pro_send_backup; then echo "$(date '+%F %T') backup sent: $PRO_LAST" >> "$WD_LOG"; return 0; fi
+pro_send_and_clear() {  # sends a backup now; the dirty flag is removed only after Telegram answered ok:true
+    local before after
+    before="$(stat -c %Y "$DIRTY_FLAG" 2>/dev/null)"
+    pro_send_backup || return 1
+    after="$(stat -c %Y "$DIRTY_FLAG" 2>/dev/null)"
+    [[ "$before" == "$after" ]] && rm -f "$DIRTY_FLAG"    # no change while uploading: everything is in the file
+    return 0
+}
+
+pro_manual_backup() {   # CLI: menu --backup-now  (bot button): always sends now, changed or not
+    if pro_send_and_clear; then echo "$(date '+%F %T') manual backup sent: $PRO_LAST" >> "$WD_LOG"; return 0; fi
+    echo "$(date '+%F %T') MANUAL BACKUP FAILED: $PRO_TG_ERR" >> "$WD_LOG"
+    pro_tg_message "❌ <b>Backup failed</b> on <code>$(get_ip)</code>: $(pro_html "$PRO_TG_ERR")" || true
+    return 1
+}
+
+pro_auto_backup() {     # CLI: menu --auto-backup  (cron every 48 h): silent unless something changed
+    [[ -f "$DIRTY_FLAG" ]] || return 0                       # nothing changed: exit at once, no .enc, no token
+    pro_tg_ready && [[ -n "$BACKUP_PASS" ]] || return 0
+    if pro_send_and_clear; then echo "$(date '+%F %T') backup sent: $PRO_LAST" >> "$WD_LOG"; return 0; fi
     echo "$(date '+%F %T') AUTO-BACKUP FAILED: $PRO_TG_ERR" >> "$WD_LOG"
     pro_tg_message "❌ <b>Auto-backup failed</b> on <code>$(get_ip)</code>: $(pro_html "$PRO_TG_ERR")" || true
     return 1
 }
 
-pro_schedule_write() {  # pro_schedule_write 6|12|24
-    local when
-    case "$1" in 6) when="0 */6 * * *" ;; 12) when="0 */12 * * *" ;; 24) when="30 3 * * *" ;; *) return 1 ;; esac
+pro_schedule_write() {  # the 48-hour cron job: written when the bot settings are saved
     ensure_pkg cron crontab || return 1
-    printf 'PATH=%s\n%s root /usr/local/bin/menu --auto-backup >/dev/null 2>&1\n' "$PATH" "$when" > "$AB_CRON"
-    chmod 644 "$AB_CRON"; echo "$1" > "$APP_DIR/auto_backup_hours"
+    printf 'PATH=%s\n0 3 */2 * * root /usr/local/bin/menu --auto-backup >/dev/null 2>&1\n' "$PATH" > "$AB_CRON"
+    chmod 644 "$AB_CRON"; echo 48 > "$APP_DIR/auto_backup_hours"
     systemctl enable --now cron >/dev/null 2>&1
     return 0
 }
 
 pro_backup_menu() {
-    local c h
+    local c st
     while true; do
         ui_page "PRO TOOLS › ENCRYPTED BACKUP"
-        h="$(cat "$APP_DIR/auto_backup_hours" 2>/dev/null)"
-        ui_title "SCHEDULE"; ui_kv "Auto-backup" "$([[ -f "$AB_CRON" ]] && echo "every ${h}h" || echo off)"; ui_bot
-        ui_opts "1:Backup + send now" "2:Every 6 hours" "3:Every 12 hours" "4:Every 24 hours" "5:Turn schedule off"
+        st="off"; [[ -f "$AB_CRON" ]] && st="every 48h · only when something changed"
+        ui_title "SCHEDULE"; ui_kv "Auto-backup" "$st"; ui_bot
+        ui_opts "1:Backup + send now" "2:Enable 48-hour schedule" "3:Turn schedule off"
         ui_select c
         case "$c" in
-            1) if pro_send_backup; then ok "Sent to Telegram."; ui_copyline "FILE" "$PRO_LAST"; [[ -n "$PRO_TOKEN" ]] && ui_copyline "MIGRATION TOKEN (private)" "$PRO_TOKEN"; else err "$PRO_TG_ERR"; fi; pause ;;
-            2|3|4) if ! pro_tg_ready || [[ -z "$BACKUP_PASS" ]]; then err "Configure Telegram first (PRO TOOLS → 1)."
-                   else
-                       case "$c" in 2) h=6 ;; 3) h=12 ;; *) h=24 ;; esac
-                       if pro_schedule_write "$h"; then ok "Auto-backup every ${h}h."; else err "Could not set the schedule."; fi
-                   fi; pause ;;
-            5) rm -f "$AB_CRON" "$APP_DIR/auto_backup_hours"; ok "Auto-backup off."; pause ;;
+            1) if pro_send_and_clear; then ok "Sent to Telegram."; ui_copyline "FILE" "$PRO_LAST"; [[ -n "$PRO_TOKEN" ]] && ui_copyline "MIGRATION TOKEN (private)" "$PRO_TOKEN"; else err "$PRO_TG_ERR"; fi; pause ;;
+            2) if ! pro_tg_ready || [[ -z "$BACKUP_PASS" ]]; then err "Configure Telegram first (PRO TOOLS → 1)."
+               elif pro_schedule_write; then ok "Auto-backup every 48 hours, sent only when something changed."
+               else err "Could not set the schedule."; fi; pause ;;
+            3) rm -f "$AB_CRON" "$APP_DIR/auto_backup_hours"; ok "Auto-backup off."; pause ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
 }
+
+
 
 # ------------------------------- MIGRATION ----------------------------------
 pro_decrypt() {     # pro_decrypt <file.enc> <out.tar.gz> <pass>
@@ -5742,6 +6263,7 @@ pro_base_install() {    # fresh VPS: everything except the domain / certificate 
     run_step "Installing Xray-core"             install_xray         || return 1
     run_step "Configuring SSH (password login)" configure_ssh        || return 1
     run_step "Network tuning (BBR, limits)"     setup_network_tuning || true
+    run_step "Disabling unused daemons"         disable_bloat_services || true
     run_step "Installing SSH WebSocket bridge"  setup_ssh_ws         || return 1
     run_step "Configuring firewall (UFW)"       setup_firewall       || return 1
     STEP_T=0
@@ -5776,7 +6298,7 @@ pro_restore_services() {
     fi
     ssh_allow_forwarding >>"$LOG_FILE" 2>&1 || warn "SSH forwarding not updated."
     xray_upgrade_inbounds >>"$LOG_FILE" 2>&1 || warn "VLESS Reality / XHTTP not added."
-    install_cert_hook; pro_install_ssl_cron >/dev/null || warn "SSL renewal cron not installed."
+    ssl_migrate; pro_install_ssl_cron >/dev/null || warn "SSL renewal cron not installed."
     build_haproxy_pem || true
     refresh_nginx >>"$LOG_FILE" 2>&1 || warn "Nginx / HAProxy need attention (see $LOG_FILE)."
 
@@ -5880,25 +6402,9 @@ pro_dns_reminder() {
 }
 
 # ---------------------------------- SSL -------------------------------------
-pro_install_ssl_hooks() {
-    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-    cat > /etc/letsencrypt/renewal-hooks/deploy/eyad-reload.sh <<'HOOK'
-#!/bin/sh
-# EYAD TECH: graceful reload after a certificate renewal
-nginx -t >/dev/null 2>&1 && systemctl try-reload-or-restart nginx
-haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1 && systemctl try-reload-or-restart haproxy
-systemctl is-active --quiet stunnel4 && systemctl try-reload-or-restart stunnel4
-systemctl try-restart eyad-hysteria 2>/dev/null
-# Xray sits behind HAProxy: restart it only if its own config reads the certificate
-grep -q '/etc/letsencrypt' /usr/local/etc/xray/config.json 2>/dev/null && systemctl try-restart xray
-exit 0
-HOOK
-    chmod +x /etc/letsencrypt/renewal-hooks/deploy/eyad-reload.sh
-}
-
-pro_install_ssl_cron() {
+pro_install_ssl_cron() {   # daily safety net: acme.sh has its own renewal cron, this adds the ZeroSSL failover
     ensure_pkg cron crontab || return 1
-    install_cert_hook; pro_install_ssl_hooks
+    install_cert_hook
     printf 'PATH=%s\n0 3 * * * root /usr/local/bin/menu --renew-ssl >/dev/null 2>&1\n' "$PATH" > "$SSL_CRON"
     chmod 644 "$SSL_CRON"
     systemctl enable --now cron >/dev/null 2>&1
@@ -5907,8 +6413,11 @@ pro_install_ssl_cron() {
 
 pro_renew_ssl() {       # CLI: menu --renew-ssl
     origin_active && return 0
-    command -v certbot >/dev/null || return 1
-    if ! certbot renew --quiet >>"$LOG_FILE" 2>&1; then
+    [[ -n "$(get_domain)" ]] || return 0
+    ssl_migrate
+    fallback_active && return 0                                  # the hourly retry handles it
+    openssl x509 -checkend $((20 * 86400)) -noout -in "$SSL_FULLCHAIN" >/dev/null 2>&1 && return 0
+    if ! SSL_FORCE=1 reissue_all >>"$LOG_FILE" 2>&1; then
         pro_tg_message "⚠️ <b>SSL renewal failed</b> on <code>$(get_ip)</code>. Check DNS (grey cloud) and port 80." || true
         return 1
     fi
@@ -5937,12 +6446,12 @@ pro_ssl_menu() {
         ui_kv "Stunnel" "$([[ -f "$STUNNEL_PEM" ]] && openssl x509 -enddate -noout -in "$STUNNEL_PEM" 2>/dev/null | cut -d= -f2 || echo none)"
         origin_active && ui_kv "Mode" "Origin CA"
         ui_bot
-        ui_opts "1:Enable daily auto-renew" "2:Test renewal (dry run)" "3:10-year self-signed cert"
+        ui_opts "1:Enable daily auto-renew" "2:Renewal pre-check" "3:10-year self-signed cert"
         ui_select c
         case "$c" in
             1) if pro_install_ssl_cron; then ok "Daily renewal at 03:00."; else err "Could not install."; fi
                has_tls || warn "No certificate yet: menu → 10 → 1."; pause ;;
-            2) certbot renew --dry-run 2>&1 | tail -10 | ui_block "DRY RUN"; pause ;;
+            2) ssl_precheck; pause ;;
             3) if [[ -f "$STUNNEL_PEM" ]] && ! confirm "Replace the current stunnel.pem?"; then continue; fi
                if pro_selfsigned; then ok "Created $STUNNEL_PEM (self-signed, 3650 days)."; else err "Failed."; fi; pause ;;
             menu) return ;;
@@ -6138,40 +6647,16 @@ save_on_change_backup() {   # every change hook calls this: it only records the 
 }
 backup_mark_dirty() { save_on_change_backup; }   # older name, same behaviour
 
-debounce_run() {        # CLI: menu --debounce-backup  (started by eyad-debounce-backup.path)
-    local m age start try
-    [[ -f "$DIRTY_FLAG" ]] || return 0
-    if ! pro_tg_ready || [[ -z "$BACKUP_PASS" ]]; then rm -f "$DIRTY_FLAG"; return 0; fi
-    start="$(date +%s)"
-    while :; do
-        m="$(stat -c %Y "$DIRTY_FLAG" 2>/dev/null)" || return 0
-        age=$(( $(date +%s) - m )); (( age < 0 )) && age=0
-        (( age >= 60 || $(date +%s) - start >= 600 )) && break     # 10 min cap during long bulk work
-        sleep $(( 60 - age ))
-    done
-    rm -f "$DIRTY_FLAG"                 # a change from now on creates a new flag -> another run
-    exec 7>"$EG_STATE/backup-push.lock"; flock -w 120 7 || return 1   # one push at a time
-    local last now
-    last="$(cat "$BACKUP_STAMP" 2>/dev/null)"; now="$(date +%s)"
-    [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    (( now - last < 10 )) && sleep $(( 10 - (now - last) ))           # at most one push every 10 s
-    for try in 1 2 3; do
-        if pro_send_backup; then pro_wd_log "instant backup sent: $PRO_LAST"; return 0; fi
-        (( try < 3 )) && sleep $(( try * 60 ))
-    done
-    pro_wd_log "instant backup FAILED: $PRO_TG_ERR"
-    pro_tg_message "❌ <b>Instant backup failed</b> on <code>$(get_ip)</code>: $(pro_html "$PRO_TG_ERR")" || true
-    return 1
-}
 
-shutdown_backup() {     # CLI: menu --shutdown-backup  (systemd ExecStop, 25 s budget)
+shutdown_backup() {     # CLI: menu --shutdown-backup  (systemd ExecStop, 25 s budget): only when something changed
     [[ "$(systemctl is-system-running 2>/dev/null)" == stopping ]] || return 0   # not on a manual stop
+    [[ -f "$DIRTY_FLAG" ]] || return 0                                          # nothing changed: no .enc at reboot
     pro_tg_ready && [[ -n "$BACKUP_PASS" ]] || return 0
     # never wait on an IP lookup while the network is going away
     [[ -f "$INFO_FILE" ]] && { IFS= read -r SERVER_IP; IFS= read -r SERVER_ISP; IFS= read -r SERVER_CITY; } < "$INFO_FILE"
     SERVER_IP="${SERVER_IP:-Unknown}"
     PRO_TG_MAXTIME=12; PRO_TG_CONNECT=4; PRO_LOCK_WAIT=2; PRO_URGENT=1
-    if pro_send_backup; then pro_wd_log "shutdown backup sent: $PRO_LAST"
+    if pro_send_and_clear; then pro_wd_log "shutdown backup sent: $PRO_LAST"
     else pro_wd_log "shutdown backup FAILED: $PRO_TG_ERR"; return 1; fi
 }
 
@@ -6179,29 +6664,17 @@ eyad_hooks_install() {
     mkdir -p "$EG_STATE" "$APP_DIR"
     # remove what the retired VPS expiry feature left on the server
     rm -f /etc/cron.d/eyadtech-vps "$APP_DIR/vps_meta" "$EG_STATE/vps_reminded" /run/eyadtech-vps.lock
+    # old 6/12/24 h Telegram schedule: if it was on, it becomes the 48 h schedule
+    if [[ -f /etc/cron.d/eyadtech-autobackup ]]; then
+        rm -f /etc/cron.d/eyadtech-autobackup
+        pro_tg_ready && [[ -n "$BACKUP_PASS" ]] && pro_schedule_write >/dev/null 2>&1
+    fi
     command -v systemctl >/dev/null 2>&1 || return 0
-    cat > /etc/systemd/system/eyad-debounce-backup.service <<'UNIT'
-[Unit]
-Description=EYAD TECH instant backup (60 s after the last change)
-After=network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=0
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/menu --debounce-backup
-UNIT
-    cat > /etc/systemd/system/eyad-debounce-backup.path <<UNIT
-[Unit]
-Description=EYAD TECH watch for account / key changes
-
-[Path]
-PathExists=$DIRTY_FLAG
-Unit=eyad-debounce-backup.service
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+    # purge the old instant-backup watcher: it sent a .enc after every account change
+    systemctl stop eyad-debounce-backup.path eyad-debounce-backup.service 2>/dev/null
+    systemctl disable eyad-debounce-backup.path eyad-debounce-backup.service 2>/dev/null
+    rm -f /etc/systemd/system/eyad-debounce-backup.path /etc/systemd/system/eyad-debounce-backup.service
+    systemctl daemon-reload
     # the emergency push runs while the network is still up (stop order = reverse of start order)
     systemctl disable --now eyadtech-shutdown-backup.service >/dev/null 2>&1
     rm -f /etc/systemd/system/eyadtech-shutdown-backup.service
@@ -6225,7 +6698,7 @@ TimeoutStopSec=25
 WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload
-    systemctl enable --now eyad-debounce-backup.path eyad-shutdown-backup.service >/dev/null 2>&1 \
+    systemctl enable --now eyad-shutdown-backup.service >/dev/null 2>&1 \
         || echo "WARNING: backup hooks could not be enabled"
     return 0
 }
@@ -6235,7 +6708,9 @@ cf_repoint() {          # cf_repoint <name> : move the A record here, keeping it
     local name="$1" r id ip body
     ip="$(get_ip)"
     [[ "$ip" =~ ^[0-9.]+$ ]] || return 1
-    cf_find_zone "$name" || return 1
+    local CF_TOKEN="$CF_TOKEN" CF_ZONE="$CF_ZONE"
+    if cf_auto_name "$name"; then CF_TOKEN="$CF_API_TOKEN"; CF_ZONE="$CF_ZONE_ID"
+    else cf_find_zone "$name" || return 1; fi
     r="$(cf_api GET "/zones/$CF_ZONE/dns_records?type=A&name=$name")"
     cf_ok "$r" || return 1
     id="$(cf_first_id "$r")"
@@ -6254,7 +6729,7 @@ cf_restore_dns() {      # after a restore: point every restored name at this ser
     CF_DNS_OK=0
     d="$(get_domain)"; [[ -n "$d" ]] || return 0
     [[ -s "$CF_TOKEN_FILE" ]] && CF_TOKEN="$(cat "$CF_TOKEN_FILE")"
-    if [[ -z "$CF_TOKEN" ]]; then
+    if [[ -z "$CF_TOKEN" ]] && ! cf_auto_name "$d"; then
         CF_SKIPPED=0; cf_ask_token "$d" || return 0
     fi
     all="$( { domains_all; n="$(sdns_nshost)"; [[ -n "$n" ]] && echo "$n"; } | sort -u )"
@@ -6649,7 +7124,7 @@ def limits():
 
 
 def mark_dirty():
-    """ask systemd for a debounced backup (eyad-debounce-backup)"""
+    """record a change only: the 48-hour job uploads a backup when this flag exists"""
     if os.environ.get("EG_NO_BACKUP"):
         return
     with contextlib.suppress(OSError):
@@ -7558,7 +8033,7 @@ def admin_action(action, proto, arg):
     elif action == "status":
         send(status_text())
     elif action == "backup":
-        subprocess.Popen([MENU, "--auto-backup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen([MENU, "--backup-now"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
         send("🔐 Backup started in the background.")
     elif action in ("renew7", "renew30") and proto in LABEL and NAME_RE.match(arg):
@@ -8098,9 +8573,9 @@ hy_port() { local p=""; [[ -f "$HY_CONF" ]] && p="$(jq -r '.listen // empty' "$H
 hy_obfs() { jq -r '.obfs // empty' "$HY_CONF" 2>/dev/null; }
 
 hy_cert() {   # -> HY_CERT HY_KEY
-    local d; d="$(get_domain)"
-    if [[ -n "$d" && -f "/etc/letsencrypt/live/$d/fullchain.pem" ]]; then
-        HY_CERT="/etc/letsencrypt/live/$d/fullchain.pem"; HY_KEY="/etc/letsencrypt/live/$d/privkey.pem"; return 0
+    local m; m="$(ssl_mode)"
+    if [[ ( "$m" == letsencrypt || "$m" == zerossl ) && -s "$SSL_FULLCHAIN" && -s "$SSL_KEY" ]]; then
+        HY_CERT="$SSL_FULLCHAIN"; HY_KEY="$SSL_KEY"; return 0
     fi
     HY_CERT="$HY_DIR/self.crt"; HY_KEY="$HY_DIR/self.key"
     [[ -s "$HY_CERT" && -s "$HY_KEY" ]] && return 0
@@ -8214,17 +8689,6 @@ hy_menu() {
 }
 
 # ---------------------------- Telemetry -------------------------------------
-cpu_fast() {   # -> CPU_PCT, measured since the previous redraw (no 1 s wait)
-    local a b c d e f g h t i
-    if [[ -z "$CPU_PREV_T" ]]; then
-        read -r _ a b c d e f g h _ < /proc/stat; CPU_PREV_T=$((a+b+c+d+e+f+g+h)); CPU_PREV_I=$((d+e)); sleep 0.3
-    fi
-    read -r _ a b c d e f g h _ < /proc/stat; t=$((a+b+c+d+e+f+g+h)); i=$((d+e))
-    if (( t > CPU_PREV_T )); then CPU_PCT=$(( 100 * ((t-CPU_PREV_T) - (i-CPU_PREV_I)) / (t-CPU_PREV_T) )); else CPU_PCT=0; fi
-    (( CPU_PCT < 0 )) && CPU_PCT=0
-    CPU_PREV_T=$t; CPU_PREV_I=$i
-}
-
 count_online() {   # SSH sessions + Xray users seen in the access log during the last 2 minutes
     local s x=0 cut
     s="$(ps -eo args= 2>/dev/null | grep -E '^sshd(-session)?: [A-Za-z0-9_-]+(@[^ ]+)? *$' | grep -cvE ': root(@| |$)')"
