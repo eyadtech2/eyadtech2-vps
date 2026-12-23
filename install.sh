@@ -8,7 +8,7 @@
 
 SCRIPT_URL="https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh"
 SCRIPT_VERSION="v4.2"
-SCRIPT_BUILD="v4.2"
+SCRIPT_BUILD="v4.5"
 # box padding counts characters, so a UTF-8 locale is required
 [[ "$(locale charmap 2>/dev/null)" == "UTF-8" ]] || export LC_ALL=C.UTF-8   # bump to force the auto-update on existing servers
 OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me/اسمك إلا بغيتي)
@@ -34,7 +34,9 @@ else
     BG_WARN='\033[43m\033[0;30m'; BG_OFF='\033[47m\033[0;30m'
 fi
 unset _ncol
-UI_W=""; UI_TN=0; UI_FOOT=""
+MUTED_R='\033[38;5;167m'; [[ "$HC" == 1 ]] || MUTED_R="$R"
+ACC='\033[1;38;2;41;121;255m'; [[ "$HC" == 1 ]] || ACC="$C"
+UI_W=""; UI_TN=0; UI_FOOT=""; CARD_HOST=""
 _UI_RE=$'\033\\[[0-9;]*m'                 # matches one colour sequence
 
 # ---------------------------- Paths / Constants -----------------------------
@@ -187,6 +189,7 @@ has_tls() {
 }
 
 get_host() {
+    [[ -n "$CARD_HOST" ]] && { echo "$CARD_HOST"; return; }   # host chosen for the current card
     local d; d="$(get_domain)"
     [[ -n "$d" ]] && echo "$d" || get_ip
 }
@@ -665,7 +668,6 @@ full_install() {
             || warn "OpenVPN XOR skipped - retry from menu → 8 → 1 (see $LOG_FILE)."
     fi
     run_step "Hysteria v1.3.5" hy_auto || warn "Hysteria skipped - retry from menu → 9."
-    vps_init
     if ! run_step "Installing 'menu' shortcut + cron" install_shortcut; then
         warn "Shortcut not installed (check SCRIPT_URL). You can still run this script directly."
     fi
@@ -674,7 +676,6 @@ full_install() {
     echo; ui_progress 1 1 | sed 's/^/  /'; echo
     ok "Installation finished. Type ${W}menu${N} any time to open the panel."
     install_summary
-    if [[ -t 0 ]] && confirm "Enter this VPS's provider, renewal price and expiry date now?"; then vps_menu; fi
     sleep 2
 }
 
@@ -694,23 +695,24 @@ mem_bar() {   # mem_bar <used> <total> <width>
     [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 )) || total=1
     pct=$(( used * 100 / total )); (( pct > 100 )) && pct=100
     f=$(( pct * w / 100 ))
-    for (( i = 0; i < w; i++ )); do if (( i < f )); then on+="█"; else off+="░"; fi; done
+    for (( i = 0; i < w; i++ )); do if (( i < f )); then on+="▰"; else off+="▱"; fi; done
     (( pct >= 70 )) && col="$W"
     (( pct >= 90 )) && col="$R"
     printf '%b%s%b%s%b %s%%' "$col" "$on" "$BD" "$off" "$N" "$pct"
 }
 
-svc_chip() {   # svc_chip <label> <optional 0|1> <unit> [unit...]   green = running
-    local label="$1" opt="$2" u; shift 2
+svc_chip() {   # svc_chip <label> <optional 0|1> <unit> [unit...]   ● green = running, ○ muted red = stopped
+    local label="$1" u; shift 2
     for u in "$@"; do
         if systemctl is-active --quiet "$u" 2>/dev/null; then printf '%b●%b %s' "$G" "$N" "$label"; return; fi
     done
-    if [[ "$opt" == 1 ]]; then printf '%b○ %s%b' "$BD" "$label" "$N"; else printf '%b○%b %s' "$R" "$N" "$label"; fi
+    printf '%b○%b %s' "$MUTED_R" "$N" "$label"
 }
 
 draw_header() {
     _ui_size; clear
-    local os ru rt up dom la1 la2 la3 cols bw ncol vps vcol spec label opt units
+    local UI_KV_W=13
+    local os ru rt up dom la1 la2 la3 cols bw ncol spec label opt units
     local -a cells=()
     load_server_info
     os="$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
@@ -722,24 +724,22 @@ draw_header() {
     cols="$(ui_cols)"; bw=$(( cols - 29 )); (( bw > 30 )) && bw=30; (( bw < 8 )) && bw=8
 
     ui_banner
-    ui_title "SYSTEM & HOST"
+    echo
+    ui_pill_top "SYSTEM & HOST" "$(ui_pill_rgb "SYSTEM & HOST")"
     ui_row "${D}${os} · up ${up}${N}"
     ui_blank
-    ui_row "${D}CPU ${N} $(mem_bar "$CPU_PCT" 100 "$bw")"
-    ui_row "${D}RAM ${N} $(mem_bar "$ru" "$rt" "$bw") ${D}${ru}/${rt}M${N}"
-    ui_row "${D}LOAD${N} ${W}${la1}  ${la2}  ${la3}${N}"
+    ui_row "${D}CPU  ${N} $(mem_bar "$CPU_PCT" 100 "$bw")"
+    ui_row "${D}RAM  ${N} $(mem_bar "$ru" "$rt" "$bw") ${D}${ru}/${rt}M${N}"
+    ui_row "${D}LOAD ${N} ${W}${la1}  ${la2}  ${la3}${N}"
     ui_blank
-    ui_kv "IP" "$SERVER_IP"
+    ui_kv "◈ IP" "$SERVER_IP"
     ui_domain "$dom"
-    ui_kv "ISP · CITY" "$SERVER_ISP · $SERVER_CITY"
-    vps="$(vps_short)"; vps="${vps% (PRO TOOLS*}"; vcol="$G"
-    if [[ "$vps" == *EXPIRED* ]]; then vcol="$R"
-    elif [[ "$vps" == "Not set"* ]]; then vcol="$D"
-    elif [[ "$vps" =~ (^|\ )([0-9]+)d\  ]] && (( BASH_REMATCH[2] < 7 )); then vcol="$R"; fi
-    ui_row "${D}VPS EXPIRY${N} ${BD}›${N} ${vcol}${vps}${N}"
-    ui_kv "OWNER" "$OWNER_NAME"
+    ui_kv "◈ ISP · CITY" "$SERVER_ISP · $SERVER_CITY"
+    ui_kv "◈ OWNER" "$OWNER_NAME"
+    ui_bot
+    echo
 
-    ui_sec "ENGINES"
+    ui_pill_top "ACTIVE ENGINES" "$(ui_pill_rgb "ACTIVE ENGINES")"
     ncol=2; (( cols >= 52 )) && ncol=3; (( cols >= 76 )) && ncol=5
     for spec in "SSH|0|ssh sshd" "SSH-WS|0|eyad-ws-ssh" "NGINX|0|nginx" "XRAY|0|xray" "HAPROXY|1|haproxy" \
                 "UDP-CUSTOM|1|udp-custom udp_custom udpcustom" "SLOWDNS|1|eyad-slowdns" \
@@ -750,8 +750,7 @@ draw_header() {
         cells+=("$(svc_chip "$label" "$opt" $units)")
     done
     _ui_grid "$ncol" "${cells[@]}"
-
-    ui_sec "ACCOUNTS"
+    ui_blank
     ncol=2; (( cols >= 52 )) && ncol=3
     _ui_grid "$ncol" "${D}ONLINE ${N}${G}$(count_online)${N}" "${D}SSH    ${N}${W}$(count_ssh)${N}" \
         "${D}VMESS  ${N}${W}$(count_xray vmess-ws)${N}" "${D}VLESS  ${N}${W}$(count_xray vless-ws)${N}" \
@@ -834,20 +833,11 @@ xray_get_secret() {   # tag email
 }
 
 
-xray_create() {   # proto label
+xray_provision() {   # xray_provision <proto> <name> <days> <devices> <GB>  -> XRAY_NEW_ID XRAY_NEW_EXP XRAY_NEW_DEV XRAY_NEW_CAP
     save_on_change_backup
-    local proto="$1" label="$2" tag="${1}-ws" name days exp id email client lim dev cap
-    ui_page "${label^^} › CREATE USER"
-    ui_in "Username" name
-    valid_name "$name" || { err "Invalid name (3-32: letters, numbers, _ -)"; pause; return; }
-    email="${name}@${proto}"
-    xray_user_exists "$tag" "$email" && { err "User already exists."; pause; return; }
-    grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' is expired or suspended: renew or delete it."; pause; return; }
-    ask_num "Days" 30 0 3650 || { pause; return; }; days="$NUM"
+    local proto="$1" name="$2" days="$3" lim="$4" gb="$5" tag email id client exp
+    tag="${proto}-ws"; email="${name}@${proto}"
     exp="$(date -d "+${days} days" +%F)"
-    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
-    ask_gb || { pause; return; }
-
     case "$proto" in
         vless)  id="$(cat /proc/sys/kernel/random/uuid)"
                 client="$(jq -nc --arg id "$id" --arg e "$email" '{id:$id,email:$e}')" ;;
@@ -857,23 +847,167 @@ xray_create() {   # proto label
                 client="$(jq -nc --arg id "$id" --arg e "$email" '{password:$id,email:$e}')" ;;
         ss)     id="$(cat /proc/sys/kernel/random/uuid | tr -d '-')"
                 client="$(jq -nc --arg id "$id" --arg e "$email" --arg m "$SS_METHOD" '{method:$m,password:$id,email:$e}')" ;;
+        *)      err "Unknown protocol: $proto"; return 1 ;;
     esac
 
     xray_edit --arg t "$tag" --argjson c "$client" \
         '(.inbounds[] | select(.tag==$t) | .settings.clients) += [$c]' \
-        || { err "Failed to edit Xray config."; pause; return; }
-    restart_xray || { pause; return; }
+        || { err "Failed to edit Xray config."; return 1; }
+    restart_xray || return 1
     mkdir -p "$APP_DIR"; echo "${proto}|${name}|${exp}|active" >> "$DB_FILE"
-    dev="$lim"; (( lim == 0 )) && dev="unlimited"
-    eg register "$proto" "$name" "$lim" >/dev/null 2>&1 || dev="NOT SAVED"
-    cap="unlimited"; (( GB > 0 )) && cap="$GB GB"
-    eg quota-set "$proto" "$name" "$GB" >/dev/null 2>&1 || cap="NOT SAVED"
 
+    XRAY_NEW_DEV="$lim"; (( lim == 0 )) && XRAY_NEW_DEV="unlimited"
+    eg register "$proto" "$name" "$lim" >/dev/null 2>&1 || XRAY_NEW_DEV="NOT SAVED"
+    XRAY_NEW_CAP="unlimited"; (( gb > 0 )) && XRAY_NEW_CAP="$gb GB"
+    eg quota-set "$proto" "$name" "$gb" >/dev/null 2>&1 || XRAY_NEW_CAP="NOT SAVED"
+    XRAY_NEW_ID="$id"; XRAY_NEW_EXP="$exp"
+}
+
+xray_create() {   # proto label
+    save_on_change_backup
+    local proto="$1" label="$2" tag="${1}-ws" name days lim
+    ui_page "${label^^} › CREATE USER"
+    ui_in "Username" name
+    valid_name "$name" || { err "Invalid name (3-32: letters, numbers, _ -)"; pause; return; }
+    xray_user_exists "$tag" "${name}@${proto}" && { err "User already exists."; pause; return; }
+    grep -q "^${proto}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' is expired or suspended: renew or delete it."; pause; return; }
+    ask_num "Days" 30 0 3650 || { pause; return; }; days="$NUM"
+    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
+    ask_gb || { pause; return; }
+
+    xray_provision "$proto" "$name" "$days" "$lim" "$GB" || { pause; return; }
     ui_page "${label^^} › ACCOUNT"
-    account_summary "$name" "Secret" "$id" "$exp" "$dev" "$cap"
-    (( ${#id} + 19 > $(ui_cols) )) && ui_copyline "SECRET" "$id"
-    print_links "$proto" "$id" "$name"
-    print_eyad_uri "$proto" "$name" "$id"
+    pick_host
+    print_account_card "$proto" "$name" "$XRAY_NEW_ID" "$XRAY_NEW_EXP" "$XRAY_NEW_DEV" "$XRAY_NEW_CAP"
+    CARD_HOST=""
+    pause
+}
+
+pick_host() {   # asks which host every link on the next card uses (sets CARD_HOST; empty = main domain)
+    local c d main i pick
+    local -a subs=() opts=()
+    main="$(get_domain)"; [[ -z "$main" ]] && main="$(get_ip)"
+    if [[ -s "$APP_DIR/domains" ]]; then
+        while IFS= read -r d; do d="$(clean_domain "$d")"; [[ -n "$d" ]] && subs+=("$d"); done < "$APP_DIR/domains"
+    fi
+    CARD_HOST=""
+    UI_FOOT="0:Use main domain" ui_opts "@HOST FOR THE LINKS" "1:Main · $main" "2:Saved subdomain" "3:Custom domain / bug SNI host"
+    ui_select c
+    case "$c" in
+        2)
+            if (( ${#subs[@]} == 0 )); then
+                warn "No saved subdomains. Type one that already points to this server."
+                ui_in "Subdomain" d
+            else
+                for i in "${!subs[@]}"; do opts+=("$(( i + 1 )):${subs[i]}"); done
+                UI_FOOT="0:Use main domain" ui_opts "@SAVED SUBDOMAINS" "${opts[@]}"
+                ui_select pick
+                if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= ${#subs[@]} )); then d="${subs[pick-1]}"; else d=""; fi
+            fi
+            d="$(clean_domain "$d")"
+            if [[ -n "$d" ]] && valid_domain "$d"; then CARD_HOST="$d"
+            elif [[ -n "$d" ]]; then warn "Not a valid domain: the main one is used."; fi
+            ;;
+        3)
+            ui_in "Custom host / SNI" d
+            d="$(clean_domain "$d")"
+            [[ -n "$d" ]] && CARD_HOST="$d" || warn "Empty: the main domain is used."
+            ;;
+    esac
+    return 0
+}
+
+print_account_card() {   # print_account_card <proto> <user> <secret> <expires> <devices|unlimited> <data cap>
+    local proto="$1" u="$2" s="$3" exp="$4" dev="$5" cap="$6"
+    local UI_KV_W=17
+    local h ip ports title rgb devtxt slabel
+    h="$(get_host)"; ip="$(get_ip)"
+    case "$proto" in
+        ssh)    title="SSH";         rgb="0;131;143";  slabel="PASS" ;;
+        vless)  title="VLESS";       rgb="40;53;147";  slabel="UUID" ;;
+        vmess)  title="VMESS";       rgb="0;105;92";   slabel="UUID" ;;
+        trojan) title="TROJAN";      rgb="25;118;210"; slabel="PASS" ;;
+        ss)     title="SHADOWSOCKS"; rgb="55;71;79";   slabel="PASS" ;;
+        *)      title="${proto^^}";  rgb="21;101;192"; slabel="SECRET" ;;
+    esac
+    if [[ "$dev" == unlimited ]]; then devtxt="unlimited devices"; else devtxt="$dev devices"; fi
+    ports="80"; tls_up && ports="80 · 443"
+    ui_pill_top "$title" "$rgb"
+    ui_kv "◈ DOMAIN" "$h"
+    ui_kv "● HOST / IP" "$ip"
+    ui_kv "● PORTS" "$ports"
+    ui_kv "● USER" "$u"
+    ui_kv "● $slabel" "$s"
+    ui_kv "● EXPIRY & QUOTA" "$exp · $cap · $devtxt"
+    ui_sep
+    ui_row "${W}READY-TO-COPY LINKS${N}"
+    case "$proto" in
+        ssh) ssh_copy_lines "$u" "$s" ;;
+        *)   print_links "$proto" "$s" "$u"; print_eyad_uri "$proto" "$u" "$s" ;;
+    esac
+    echo
+    ui_accent
+    echo
+}
+
+quick_create_server() {   # one step: a ready-to-sell account on one protocol, or on all four at once
+    local c name pw days lim p dev cap
+    local -a list=()
+    save_on_change_backup
+    ui_page "QUICK SERVER CREATOR"
+    UI_FOOT="0:Back" ui_opts "@CHOOSE PROTOCOL" "1:SSH" "2:VLESS" "3:VMess" "4:Trojan" "5:All protocols at once"
+    ui_select c
+    case "$c" in
+        1) list=(ssh) ;;
+        2) list=(vless) ;;
+        3) list=(vmess) ;;
+        4) list=(trojan) ;;
+        5) list=(ssh vless vmess trojan) ;;
+        menu) return ;;
+        *) warn "Invalid option"; sleep 1; return ;;
+    esac
+
+    ui_page "QUICK SERVER CREATOR"
+    ui_in "Username" name
+    valid_name "$name" || { err "Invalid name (3-32: letters, numbers, _ -)"; pause; return; }
+    for p in "${list[@]}"; do
+        if [[ "$p" == ssh ]]; then
+            id "$name" &>/dev/null && { err "SSH user '$name' already exists."; pause; return; }
+        else
+            xray_user_exists "${p}-ws" "${name}@${p}" && { err "$p user '$name' already exists."; pause; return; }
+            grep -q "^${p}|${name}|" "$DB_FILE" 2>/dev/null && { err "'$name' ($p) is expired or suspended: renew or delete it."; pause; return; }
+        fi
+    done
+    ask_num "Days" 30 1 3650 || { pause; return; }; days="$NUM"
+    ask_num "Devices" 1 0 100 || { pause; return; }; lim="$NUM"
+    ask_gb || { pause; return; }
+    pw=""
+    if [[ " ${list[*]} " == *" ssh "* ]]; then
+        ui_in "SSH password [random]" pw
+        [[ -z "$pw" ]] && pw="$(rand_pass)"
+    fi
+
+    pick_host
+    info "Creating ${#list[@]} account(s) for '$name'…"
+    for p in "${list[@]}"; do
+        if [[ "$p" == ssh ]]; then
+            if ssh_add_user "$name" "$pw" "$days" "$lim" >/dev/null; then
+                dev="$lim"; (( lim == 0 )) && dev="unlimited"
+                cap="unlimited"; (( GB > 0 )) && cap="$GB GB"
+                eg quota-set ssh "$name" "$GB" >/dev/null 2>&1 || cap="NOT SAVED"
+                print_account_card ssh "$name" "$pw" "$(ssh_exp_text "$name")" "$dev" "$cap"
+            else
+                err "SSH: failed to create the account."
+            fi
+        else
+            if xray_provision "$p" "$name" "$days" "$lim" "$GB"; then
+                print_account_card "$p" "$name" "$XRAY_NEW_ID" "$XRAY_NEW_EXP" "$XRAY_NEW_DEV" "$XRAY_NEW_CAP"
+            else
+                err "${p^^}: failed to create the account."
+            fi
+        fi
+    done
+    CARD_HOST=""
     pause
 }
 
@@ -904,15 +1038,18 @@ xray_list_inline() {  # proto
 
 
 xray_show() {
-    local proto="$1" tag="${1}-ws" name id
+    local proto="$1" tag="${1}-ws" name id exp dev
     ui_page "${2^^} › SHOW LINK"
     xray_list_inline "$proto"
     ui_in "Username" name
     valid_name "$name" || { err "Invalid name."; pause; return; }
     id="$(xray_get_secret "$tag" "${name}@${proto}")"
     [[ -z "$id" ]] && { err "User not found."; pause; return; }
-    ui_copyline "SECRET" "$id"
-    print_links "$proto" "$id" "$name"
+    exp="$(awk -F'|' -v p="$proto" -v n="$name" '$1==p && $2==n{print $3; exit}' "$DB_FILE")"
+    dev="$(eg limit-get "$proto" "$name" 2>/dev/null)"; [[ "$dev" =~ ^[1-9][0-9]*$ ]] || dev="unlimited"
+    pick_host
+    print_account_card "$proto" "$name" "$id" "${exp:-unknown}" "$dev" "see Traffic usage"
+    CARD_HOST=""
     pause
 }
 
@@ -968,11 +1105,12 @@ main_menu() {
     while true; do
         draw_header
         echo
-        UI_FOOT="x:Exit" ui_opts "@PROTOCOLS & ACCOUNTS" "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" \
+        UI_FOOT="x:Exit" ui_opts "@PROTOCOLS & ACCOUNTS" "0:⚡ Quick Server Creator" "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" \
             "@TUNNEL & UDP ENGINES" "6:UDP Custom" "7:SlowDNS" "8:OpenVPN XOR" "9:Hysteria v1.3.5" \
             "@SYSTEM & PRO TOOLS" "10:Domain & SSL" "11:Server & Security" "12:PRO TOOLS"
-        ui_select c
+        UI_KEEP_ZERO=1; ui_select c; UI_KEEP_ZERO=0
         case "$c" in
+            0) quick_create_server ;;
             1) ssh_menu ;;
             2) xray_menu vmess  "VMess" ;;
             3) xray_menu vless  "VLESS" ;;
@@ -1004,10 +1142,9 @@ main() {
         --post-boot) pro_post_boot; exit 0 ;;
         --debounce-backup) debounce_run; exit $? ;;
         --shutdown-backup) shutdown_backup; exit $? ;;
-        --vps-check)       vps_check; exit 0 ;;
+        --vps-check|--vps-short) exit 0 ;;             # retired: ignore a leftover cron job or old bot
         --ssl-retry)       ssl_retry_run; exit $? ;;
         --online-count)    count_online; exit 0 ;;
-        --vps-short)       vps_short; exit 0 ;;
         --account-card)    valid_name "$3" && account_card "$2" "$3" "$4"; exit $? ;;
         --ovpn-export)     ovpn_installed && ovpn_export >&2 && { ovpn_client_file udp; ovpn_client_file tcp; }; exit $? ;;
         --msg-remove) valid_name "$2" && msg_user_remove "$2"; exit 0 ;;
@@ -1940,7 +2077,6 @@ backup_restore() {
     [[ "$scope" =~ ^[123]$ ]] || { warn "Cancelled."; rm -rf "$st"; pause; return; }
     [[ -n "${EYAD_RESTORE_YES:-}" ]] || confirm "Overwrite current settings with this backup?" || { warn "Cancelled."; rm -rf "$st"; pause; return; }
     create_backup full "${EYAD_RESTORE_PASS:-}" >/dev/null 2>&1 && info "Safety backup: $BACKUP_LAST"
-    local vps_local; vps_local="$(vps_keep_local)"
 
     if [[ "$scope" == 1 || "$scope" == 2 ]]; then
         [[ -d "$st/x/eyadtech" ]] && cp -a "$st/x/eyadtech/." "$APP_DIR/" && ok "Database files restored."
@@ -1980,7 +2116,6 @@ backup_restore() {
     [[ "$scope" != 3 ]] && { xray_upgrade_inbounds >>"$LOG_FILE" 2>&1 || warn "VLESS Reality / XHTTP not added."; }
     [[ "$scope" == 1 ]] && haproxy_apply >>"$LOG_FILE" 2>&1
     [[ "$scope" == 1 ]] && ovpn_restore
-    [[ "$scope" != 3 ]] && vps_after_restore "$vps_local"
     backup_mark_dirty
     rm -rf "$st"; pw=""
     ok "Restore finished."; RESTORE_DONE=1
@@ -2500,9 +2635,9 @@ ui_domain() {   # DOMAIN row with its TLS badge, never wrapped mid-badge
     local dom="$1" badge blen room=$(( ${UI_W:-$(ui_cols)} - 6 ))
     printf -v badge '%b' "$(tls_badge)"; _ui_strip "$badge"; blen=${#_UI_PLAIN}
     if (( 14 + ${#dom} + blen <= room )); then
-        _ui_line "${D}DOMAIN    ${N} ${BD}›${N} ${W}${dom}${N} ${badge}"
+        _ui_line "${D}$(_ui_pad "◈ DOMAIN" "${UI_KV_W:-10}")${N} ${BD}›${N} ${W}${dom}${N} ${badge}"
     else
-        ui_kv "DOMAIN" "$dom"; _ui_emit "             ${badge}"
+        ui_kv "◈ DOMAIN" "$dom"; _ui_emit "             ${badge}"
     fi
 }
 ui_check() {   # ui_check ok|fail|warn|skip "text"
@@ -2677,6 +2812,35 @@ ui_rule() { printf " %b%s%b\n" "$BD" " $(ui_hr)" "$N"; }
 ui_top()  { printf " %b╭%s╮%b\n" "$BD" "$(ui_hr)" "$N"; }
 ui_sep()  { printf " %b├%s┤%b\n" "$BD" "$(ui_hr)" "$N"; }
 ui_bot()  { printf " %b╰%s╯%b\n" "$BD" "$(ui_hr)" "$N"; }
+visible_len() {   # visible_len <text with colour codes>  -> printed width with ANSI sequences removed
+    _ui_strip "$1"; echo "${#_UI_PLAIN}"
+}
+ui_pill_rgb() {   # section name -> colour of its pill (r;g;b)
+    case "$1" in
+        "SYSTEM & HOST")        echo "21;101;192" ;;
+        "ACTIVE ENGINES")       echo "0;131;143" ;;
+        "PROTOCOLS & ACCOUNTS") echo "40;53;147" ;;
+        "TUNNEL & UDP ENGINES") echo "0;105;92" ;;
+        "SYSTEM & PRO TOOLS")   echo "55;71;79" ;;
+        *)                      echo "25;118;210" ;;
+    esac
+}
+ui_pill_top() {   # ui_pill_top "TITLE" [r;g;b]   rounded top border with a solid colour pill:  ╭─ PILL ───╮
+    local title="$1" rgb="${2:-25;118;210}" badge bl dash cols
+    cols="$(ui_cols)"
+    if (( HC == 1 )); then
+        printf -v badge '\033[48;2;%sm\033[1;38;2;255;255;255m  %s  \033[0m' "$rgb" "$title"
+    else
+        printf -v badge '%b  %s  %b' "$BGC" "$title" "$N"
+    fi
+    bl="$(visible_len "$badge")"; dash=$(( cols - 5 - bl )); (( dash < 1 )) && dash=1
+    printf ' %b╭─%b%s%b%s╮%b\n' "$BD" "$N" "$badge" "$BD" "$(_ui_dash "$dash")" "$N"
+}
+ui_accent() {   # thick royal-blue bottom bar that closes a card:  ╰━━━━━━━━╯
+    local n=$(( $(ui_cols) - 4 )) s
+    printf -v s '%*s' "$n" ''
+    printf ' %b╰%s╯%b\n' "$ACC" "${s// /━}" "$N"
+}
 _ui_line() {   # _ui_line <text with colour escapes>   wraps when too long
     local s l room=$(( ${UI_W:-$(ui_cols)} - 6 ))
     printf -v s '%b' "$1"
@@ -2712,13 +2876,15 @@ _ui_fold() {   # <width> <text>   word wrap to lines of at most <width>; only ov
 }
 ui_row() { _ui_line "$*"; }
 
-ui_gradient() {   # ui_gradient "plain text"  -> Royal Blue -> Electric Cyan
-    local t="$1" i n=${#1} k
-    local -a pal=(27 33 39 45 51)
+ui_gradient() {   # ui_gradient "plain text"  -> #00E5FF -> #2979FF (truecolour), 256-colour fallback
+    local t="$1" i n=${#1} f r g b
     if (( HC == 1 && n > 0 )); then
         for (( i = 0; i < n; i++ )); do
-            k=$(( i * ${#pal[@]} / n ))
-            printf '\033[1;38;5;%sm%s' "${pal[$k]}" "${t:i:1}"
+            f=0; (( n > 1 )) && f=$(( i * 1000 / (n - 1) ))
+            r=$(( (0 * (1000 - f) + 41 * f) / 1000 ))
+            g=$(( (229 * (1000 - f) + 121 * f) / 1000 ))
+            b=$(( 255 ))
+            printf '\033[1;38;2;%d;%d;%dm%s' "$r" "$g" "$b" "${t:i:1}"
         done
         printf '\033[0m'
     else
@@ -2753,7 +2919,7 @@ ui_banner() {
     fi
     bar="$(_ui_dash $(( iw - 2 )))"; bar="${bar//─/▀}"
     _ui_boxline "$bar" "$(ui_gradient "$bar")"
-    for item in "SSH" "XRAY REALITY/XHTTP" "HYSTERIA" "OPENVPN XOR" "SLOWDNS" "UDP"; do
+    for item in "SSH" "VLESS REALITY" "XHTTP" "HYSTERIA" "OPENVPN XOR" "SLOWDNS" "UDP"; do
         if [[ -n "$line" ]] && (( ${#line} + 3 + ${#item} > iw - 2 )); then
             _ui_boxline "$line" "${D}${line}${N}"; line=""
         fi
@@ -2777,34 +2943,36 @@ ui_page() {   # ui_page "SECTION › PAGE"
     _ui_wrap " ${C}▌${N} " " ${C}▌${N} " $(( $(ui_cols) - 4 )) "${W}${crumb}${N}"
 }
 
-ui_opts() {   # ui_opts "@SECTION" "1:Label" ...   one column below 76 columns
-    local cols half item k l cell left="" two=0 seen=0 pad foot="${UI_FOOT:-0:Back}"
+ui_opts() {   # ui_opts "@SECTION" "1:Label" ...   every @SECTION is its own rounded box with a colour pill
+    local cols half item k l cell left="" two=0 pad wide foot="${UI_FOOT:-0:Back}" open=0
     cols="$(ui_cols)"; (( cols >= 76 )) && two=1; half=$(( (cols - 6) / 2 ))
-    ui_top
     for item in "$@"; do
         if [[ "$item" == @* ]]; then
             if [[ -n "$left" ]]; then _ui_line "$left"; left=""; fi
-            if (( seen )); then ui_blank; ui_sep; fi
-            ui_row "${W}${item#@}${N}"; ui_blank; seen=1; continue
+            if (( open )); then ui_bot; echo; fi
+            ui_pill_top "${item#@}" "$(ui_pill_rgb "${item#@}")"; open=1; continue
         fi
+        (( open )) || { ui_top; open=1; }
         k="${item%%:*}"; l="${item#*:}"
         cell="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} ${W}${l}${N}"
         if (( ! two )); then _ui_line "$cell"; continue; fi
         if [[ -z "$left" ]]; then left="$cell"; continue; fi
-        printf -v pad '%b' "$left"; _ui_strip "$pad"; pad=$(( half - ${#_UI_PLAIN} )); (( pad < 1 )) && pad=1
+        printf -v pad '%b' "$left"; _ui_strip "$pad"; wide="${_UI_PLAIN//[^⚡]/}"; pad=$(( half - ${#_UI_PLAIN} - ${#wide} )); (( pad < 1 )) && pad=1
         _ui_line "${left}$(printf '%*s' "$pad" '')${cell}"; left=""
     done
     [[ -n "$left" ]] && _ui_line "$left"
-    ui_sep
-    ui_row "${D}$(printf '%3s' "${foot%%:*}") ▸ ${foot#*:}${N}"
-    ui_bot
+    if (( open )); then
+        ui_sep
+        ui_row "${D}$(printf '%3s' "${foot%%:*}") ▸ ${foot#*:}${N}"
+        ui_bot
+    fi
 }
 
 ui_select() {   # "menu"/"0" = back, "exit"/"x" = shell (main menu only)
     read -rp "$(printf '%b' "  ${C}❯${N} ${W}Select${N} ${BD}›${N} ")" "$1" || { echo; exit 0; }   # input closed
     local _v="${!1}"
     _v="${_v//[[:space:]]/}"
-    case "${_v,,}" in 0) _v="menu" ;; menu|exit|x) _v="${_v,,}" ;; esac
+    case "${_v,,}" in 0) [[ "${UI_KEEP_ZERO:-0}" == 1 ]] || _v="menu" ;; menu|exit|x) _v="${_v,,}" ;; esac
     printf -v "$1" '%s' "$_v"
 }
 ui_in() {     # ui_in "Label" VAR     (locals are prefixed so they never shadow VAR)
@@ -2827,7 +2995,7 @@ pause() { echo; read -rp "$(printf '%b' "  ${D}↵ Press ENTER to continue${N} "
 
 ui_rowr() { ui_raw "$*"; }
 ui_kv() {      # ui_kv <label> <value>
-    local room=$(( ${UI_W:-$(ui_cols)} - 6 )) lw=10
+    local room=$(( ${UI_W:-$(ui_cols)} - 6 )) lw="${UI_KV_W:-10}"
     (( ${#1} > lw )) && lw=${#1}
     if (( lw + 3 + ${#2} <= room )); then
         _ui_line "${D}$(_ui_pad "$1" "$lw")${N} ${BD}›${N} ${W}${2//\\/\\\\}${N}"
@@ -3206,8 +3374,9 @@ ssh_create() {
     cap="unlimited"; (( GB > 0 )) && cap="$GB GB"
     eg quota-set ssh "$u" "$GB" >/dev/null 2>&1 || cap="NOT SAVED"
     ui_page "SSH › ACCOUNT"
-    account_summary "$u" "Password" "$p" "$(ssh_exp_text "$u")" "$dev" "$cap"
-    ssh_copy_lines "$u" "$p"
+    pick_host
+    print_account_card ssh "$u" "$p" "$(ssh_exp_text "$u")" "$dev" "$cap"
+    CARD_HOST=""
     pause
 }
 
@@ -3235,7 +3404,9 @@ ssh_account_details() {
     if [[ "$(ssl_ssh_probe 127.0.0.1 443 "$host" send)" == OK* ]]; then ui_check ok "SSL · 443"; else ui_check fail "SSL · 443"; fi
     pem_cert_active && ui_kv "TLS cert" "not publicly trusted"
     ui_bot
-    ssh_copy_lines "$u" "$p"
+    pick_host
+    print_account_card ssh "$u" "$p" "$(ssh_exp_text "$u")" "${lim:-unlimited}" "see Traffic usage"
+    CARD_HOST=""
     hy_installed && ui_copyline "HYSTERIA (shared)" "$(hy_uri)"
     if ovpn_installed; then
         echo; ui_title "OPENVPN"
@@ -5664,7 +5835,6 @@ pro_restore() {     # pro_restore [file]
     confirm "Restore YOUR backup $(basename "$f")? Overwrites configs as root and moves Cloudflare DNS here." || { rm -rf "$st"; return 1; }
 
     exec 9>"$PRO_LOCK"; flock -w 120 9
-    local vps_local; vps_local="$(vps_keep_local)"
     export EG_NO_BACKUP=1
     if [[ -f "$FLAG_FILE" ]]; then
         BACKUP_PASS="$pass"
@@ -5678,7 +5848,6 @@ pro_restore() {     # pro_restore [file]
         if pro_restore_files "$st/x/rootfs"; then
             pro_load_env
             [[ -n "$BACKUP_PASS" ]] || { BACKUP_PASS="$pass"; pro_save_env; }
-            vps_after_restore "$vps_local"
             pro_restore_services
         else err "Copying files failed."; rc=1; fi
     else
@@ -5897,7 +6066,6 @@ pro_watchdog_run() {    # CLI: menu --watchdog
         systemctl restart eyad-openvpn-nat && pro_wd_log "OpenVPN NAT rules restored"
     fi
     exec 9>&-
-    vps_check
 }
 
 pro_dropins() {
@@ -5955,14 +6123,11 @@ pro_watchdog_menu() {
 }
 
 # ============================================================================
-#  VPS EXPIRY  -  INSTANT BACKUP  -  TELEGRAM MIGRATION  -  SHUTDOWN HOOK
+#  INSTANT BACKUP  -  TELEGRAM MIGRATION  -  SHUTDOWN HOOK
 # ============================================================================
-VPS_META="$APP_DIR/vps_meta"                  # travels inside every backup
 EG_STATE="/var/lib/eyadtech"                  # per-machine state, never backed up
 DIRTY_FLAG="$EG_STATE/backup.dirty"           # "something changed" (watched by systemd)
 BACKUP_STAMP="$EG_STATE/backup.pushed"           # epoch of the last backup sent (10 s floor)
-VPS_SENT="$EG_STATE/vps_reminded"             # reminders already delivered
-VPS_CRON="/etc/cron.d/eyadtech-vps"
 CF_TOKEN_FILE="$APP_DIR/cf.token"             # saved so a migration can move DNS
 BK_LOCK="/run/eyadtech-backup.lock"
 
@@ -6010,177 +6175,10 @@ shutdown_backup() {     # CLI: menu --shutdown-backup  (systemd ExecStop, 25 s b
     else pro_wd_log "shutdown backup FAILED: $PRO_TG_ERR"; return 1; fi
 }
 
-# ------------------------------- VPS METADATA -------------------------------
-# $VPS_META (travels inside every backup):
-#   VPS_PROVIDER, VPS_PRICE, VPS_EXPIRY_DATE ("YYYY-MM-DD HH:MM UTC"), VPS_EXPIRY_SET, VPS_MACHINE_ID
-# files written by older releases (PROVIDER, RENEWAL_COST, EXPIRY_DATE, EXPIRY_SET, MACHINE_ID) are still read
-vps_raw()      { sed -n "s/^$1=//p" "$VPS_META" 2>/dev/null | head -1 | sed 's/^"//; s/"$//'; }
-vps_get() {     # vps_get <VPS_KEY> -> value, falling back to the key an older release wrote
-    local v; v="$(vps_raw "$1")"
-    if [[ -z "$v" ]]; then
-        case "$1" in
-            VPS_PROVIDER)    v="$(vps_raw PROVIDER)" ;;
-            VPS_PRICE)       v="$(vps_raw RENEWAL_COST)" ;;
-            VPS_EXPIRY_DATE) v="$(vps_raw EXPIRY_DATE)" ;;
-            VPS_EXPIRY_SET)  v="$(vps_raw EXPIRY_SET)" ;;
-            VPS_MACHINE_ID)  v="$(vps_raw MACHINE_ID)" ;;
-        esac
-    fi
-    printf '%s' "$v"
-}
-vps_host_id()  { cat /etc/machine-id 2>/dev/null; }
-vps_default_expiry() { date -u -d "+30 days" '+%F %H:%M UTC'; }
-vps_clean()    { printf '%s' "$1" | tr -d '"\\`$[:cntrl:]' | cut -c1-40; }
-vps_load() {
-    V_EXPIRY="$(vps_get VPS_EXPIRY_DATE)"; V_PROVIDER="$(vps_get VPS_PROVIDER)"; V_COST="$(vps_get VPS_PRICE)"
-    V_SET="$(vps_get VPS_EXPIRY_SET)"; V_HOST="$(vps_get VPS_MACHINE_ID)"
-    V_PROVIDER="${V_PROVIDER:-Not Set}"; V_COST="${V_COST:-Not Set}"
-    V_SET="${V_SET:-0}"; V_HOST="${V_HOST:-$(vps_host_id)}"
-}
-vps_write() {
-    mkdir -p "$APP_DIR" || return 1
-    ( umask 077; printf 'VPS_PROVIDER="%s"\nVPS_PRICE="%s"\nVPS_EXPIRY_DATE="%s"\nVPS_EXPIRY_SET=%s\nVPS_MACHINE_ID=%s\n' \
-        "$V_PROVIDER" "$V_COST" "$V_EXPIRY" "$V_SET" "$V_HOST" > "$VPS_META.tmp" ) && mv -f "$VPS_META.tmp" "$VPS_META"
-}
-vps_init() {
-    [[ -f "$VPS_META" ]] && return 0
-    V_EXPIRY="$(vps_default_expiry)"; V_PROVIDER="Not Set"; V_COST="Not Set"; V_SET=0; V_HOST="$(vps_host_id)"
-    vps_write
-}
-vps_epoch() { [[ -n "$1" ]] && date -u -d "$1" +%s 2>/dev/null; }
-vps_left_text() {       # vps_left_text <seconds>
-    (( $1 > 0 )) || { echo "EXPIRED"; return; }
-    echo "$(( $1 / 86400 )) days $(( $1 % 86400 / 3600 )) hours"
-}
-vps_header_text() {     # one line for the main menu header
-    local exp left day
-    [[ -f "$VPS_META" ]] || { echo "Not set (PRO TOOLS → 8)"; return; }
-    vps_load
-    exp="$(vps_epoch "$V_EXPIRY")"
-    [[ -n "$exp" ]] || { echo "Not set (PRO TOOLS → 8)"; return; }
-    left=$(( exp - $(date +%s) )); day="${V_EXPIRY%% *}"
-    if (( left <= 0 )); then echo "EXPIRED on $day"; return; fi
-    if [[ "$V_SET" == 1 ]]; then echo "$(vps_left_text "$left") left · $day"
-    else echo "$(vps_left_text "$left") left · $day (estimate)"; fi
-}
-
-# after a restore: keep what the admin set on THIS machine; a new machine gets a fresh date
-vps_after_restore() {   # vps_after_restore <saved copy of this machine's vps_meta, may be empty>
-    if [[ -n "$1" ]]; then printf '%s\n' "$1" > "$VPS_META"; chmod 600 "$VPS_META"; return 0; fi
-    [[ -f "$VPS_META" ]] || { vps_init; return; }
-    vps_load
-    [[ "$(vps_get VPS_MACHINE_ID)" == "$(vps_host_id)" ]] && return 0
-    V_EXPIRY="$(vps_default_expiry)"; V_SET=0; V_HOST="$(vps_host_id)"
-    vps_write
-    warn "New VPS: expiry reset to +30 days. Check provider / price / date in PRO TOOLS -> 8."
-}
-vps_keep_local() {      # prints this machine's own settings if the admin entered a date here
-    [[ "$(vps_get VPS_EXPIRY_SET)" == 1 && "$(vps_get VPS_MACHINE_ID)" == "$(vps_host_id)" ]] && cat "$VPS_META"
-    return 0
-}
-vps_apply_token() {     # vps_apply_token <provider> <price> <expiry> <set>  (values carried by a migration token)
-    [[ "$4" == 1 && "$3" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}\ UTC$ ]] || return 0
-    vps_init
-    V_PROVIDER="$(vps_clean "$1")"; V_COST="$(vps_clean "$2")"; V_EXPIRY="$3"; V_SET=1; V_HOST="$(vps_host_id)"
-    V_PROVIDER="${V_PROVIDER:-Not Set}"; V_COST="${V_COST:-Not Set}"
-    vps_write && rm -f "$VPS_SENT"
-}
-
-vps_sent()      { grep -qx "$1" "$VPS_SENT" 2>/dev/null; }
-vps_mark_sent() { mkdir -p "$EG_STATE"; echo "$1" >> "$VPS_SENT"; }
-
-vps_reminder_text() {   # vps_reminder_text <tier 7|3|1|0> <seconds left>
-    local d note="" head
-    d="$(get_domain)"
-    case "$1" in
-        0) head="🚨 <b>VPS has reached its expiry date</b>" ;;
-        1) head="⏳ <b>VPS expires in 1 day</b>" ;;
-        *) head="⏳ <b>VPS expires in $1 days</b>" ;;
-    esac
-    [[ "$V_SET" == 1 ]] || note=$'\n'"<i>Default estimate: enter the real date in PRO TOOLS → 8.</i>"
-    printf '%s\n<b>Server IP:</b> <code>%s</code>\n<b>Domain:</b> %s\n<b>Provider:</b> %s\n<b>Renewal price:</b> %s\n<b>Expiry date:</b> %s\n<b>Time left:</b> %s%s' \
-        "$head" "$(get_ip)" "$(pro_html "${d:-not set}")" "$(pro_html "$V_PROVIDER")" "$(pro_html "$V_COST")" \
-        "$(pro_html "$V_EXPIRY")" "$(vps_left_text "$2")" "$note"
-}
-
-vps_check() {           # CLI: menu --vps-check  (hourly; also 03:00 and the watchdog)
-    [[ -f "$VPS_META" ]] || return 0
-    pro_tg_ready || return 0
-    (
-        flock -n 5 || exit 0
-        vps_load
-        exp="$(vps_epoch "$V_EXPIRY")" || exit 0
-        [[ -n "$exp" ]] || exit 0
-        left=$(( exp - $(date +%s) ))
-        if   (( left <= 0 ));      then tier=0      # expired
-        elif (( left <= 86400 ));  then tier=1      # 1 day
-        elif (( left <= 259200 )); then tier=3      # 3 days
-        elif (( left <= 604800 )); then tier=7      # 7 days
-        else exit 0
-        fi
-        if ! vps_sent "$exp|msg$tier"; then
-            if pro_tg_message "$(vps_reminder_text "$tier" "$left")"; then
-                # a reminder also covers the milder ones before it (a late first check must not send them afterwards)
-                for t in 7 3 1 0; do (( t >= tier )) && vps_mark_sent "$exp|msg$t"; done
-            else pro_wd_log "VPS reminder not sent: $PRO_TG_ERR"; fi
-        fi
-        if (( tier == 1 )) && ! vps_sent "$exp|backup"; then
-            if [[ -z "$BACKUP_PASS" ]]; then
-                pro_tg_message "⚠️ No final backup: set a backup password (PRO TOOLS → 1)." && vps_mark_sent "$exp|backup"
-            elif pro_send_backup; then vps_mark_sent "$exp|backup"
-            else pro_wd_log "final backup not sent: $PRO_TG_ERR"; fi
-        fi
-    ) 5>/run/eyadtech-vps.lock
-    return 0
-}
-
-vps_menu() {            # PRO TOOLS -> 8
-    local c v exp left d
-    while true; do
-        vps_init; vps_load
-        exp="$(vps_epoch "$V_EXPIRY")"; left=$(( ${exp:-0} - $(date +%s) ))
-        ui_page "PRO TOOLS › VPS INFO & EXPIRY"
-        ui_title "VPS"
-        ui_kv "Provider" "$V_PROVIDER"
-        ui_kv "Price" "$V_COST"
-        ui_kv "Expires" "$V_EXPIRY"
-        ui_kv "Left" "$(vps_left_text "$left")"
-        [[ "$V_SET" == 1 ]] || ui_kv "Date" "estimate"
-        pro_tg_ready || ui_kv "Reminders" "off (no Telegram)"
-        ui_bot
-        ui_opts "1:Hosting provider" "2:Renewal price" "3:Days left / expiry date"
-        ui_select c
-        case "$c" in
-            1) ui_in "Provider" v; v="$(vps_clean "$v")"; [[ -n "$v" ]] || continue
-               V_PROVIDER="$v" ;;
-            2) ui_in "Monthly price" v
-               # "$" is normal in a price; the file is parsed and never sourced
-               v="$(printf '%s' "$v" | tr -d '"\\`[:cntrl:]' | cut -c1-40)"; [[ -n "$v" ]] || continue
-               V_COST="$v" ;;
-            3) ui_in "Days or YYYY-MM-DD [HH:MM] UTC" v; [[ -n "$v" ]] || continue
-               d=""
-               if [[ "$v" =~ ^[0-9]{1,4}$ ]] && (( 10#$v <= 3650 )); then
-                   d="$(date -u -d "+$((10#$v)) days" '+%F %H:%M UTC')"
-               elif [[ "$v" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(\ [0-9]{2}:[0-9]{2})?$ ]]; then
-                   [[ "$v" == *:* ]] || v="$v 00:00"
-                   date -u -d "$v UTC" +%s >/dev/null 2>&1 && d="$v UTC"
-               fi
-               [[ -n "$d" ]] || { err "Invalid value."; pause; continue; }
-               V_EXPIRY="$d"; V_SET=1; V_HOST="$(vps_host_id)"; rm -f "$VPS_SENT" ;;
-            menu) return ;;
-            *) warn "Invalid option"; sleep 1; continue ;;
-        esac
-        if vps_write; then ok "Saved."; backup_mark_dirty; else err "Could not save."; fi
-        sleep 1
-    done
-}
-
-# ------------------------------ SYSTEMD / CRON ------------------------------
 eyad_hooks_install() {
     mkdir -p "$EG_STATE" "$APP_DIR"
-    vps_init
-    printf 'PATH=%s\n0 * * * * root /usr/local/bin/menu --vps-check >/dev/null 2>&1\n' "$PATH" > "$VPS_CRON"
-    chmod 644 "$VPS_CRON"
+    # remove what the retired VPS expiry feature left on the server
+    rm -f /etc/cron.d/eyadtech-vps "$APP_DIR/vps_meta" "$EG_STATE/vps_reminded" /run/eyadtech-vps.lock
     command -v systemctl >/dev/null 2>&1 || return 0
     cat > /etc/systemd/system/eyad-debounce-backup.service <<'UNIT'
 [Unit]
@@ -6270,23 +6268,18 @@ cf_restore_dns() {      # after a restore: point every restored name at this ser
 
 # --------------------------- TELEGRAM MIGRATION -----------------------------
 # ---- migration token: eyad-migrate://v2.<base64url of an encrypted payload>
-# The payload (bot token, chat, backup file id, VPS details) is encrypted with the backup
+# The payload (bot token, chat, backup file id) is encrypted with the backup
 # password, so a copied token is useless without that password. The password is typed at restore.
 mig_token() {           # mig_token <file_id>  -> prints the token, rc 1 on failure
     local fid="$1" pl enc out rc=1
     pro_load_env
     [[ -n "$BACKUP_PASS" && -n "$BOT_TOKEN" && "$fid" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
-    vps_load
     pl="$(mktemp)" && enc="$(mktemp)" || return 1
     chmod 600 "$pl" "$enc"
     {
         printf 'BOT_TOKEN=%s\n' "$BOT_TOKEN"
         printf 'CHAT_ID=%s\n' "$CHAT_ID"
         printf 'FILE_ID=%s\n' "$fid"
-        printf 'VPS_PROVIDER=%s\n' "$V_PROVIDER"
-        printf 'VPS_PRICE=%s\n' "$V_COST"
-        printf 'VPS_EXPIRY_DATE=%s\n' "$V_EXPIRY"
-        printf 'VPS_EXPIRY_SET=%s\n' "$V_SET"
     } > "$pl"
     if printf '%s\n' "$BACKUP_PASS" | openssl enc -aes-256-cbc -pbkdf2 -salt -in "$pl" -out "$enc" -pass stdin 2>/dev/null; then
         out="$(base64 -w0 "$enc" | tr '+/' '-_' | tr -d '=')"
@@ -6335,7 +6328,7 @@ tg_restore_legacy() {   # older codes: eyad-migrate://<FILE_ID>  (bot token and 
 }
 
 tg_restore_token() {    # "Restore via eyad-migrate:// token" (also accepts the older codes)
-    local code b64 enc pl pass line k v bot="" chat="" fid="" vp="" vc="" ve="" vs=""
+    local code b64 enc pl pass line k v bot="" chat="" fid=""
     ui_in "Migration token" code
     code="${code//[[:space:]]/}"; code="${code#eyad-migrate://}"
     if [[ "$code" != v2.* ]]; then tg_restore_legacy "$code"; return; fi
@@ -6358,8 +6351,6 @@ tg_restore_token() {    # "Restore via eyad-migrate:// token" (also accepts the 
         k="${line%%=*}"; v="${line#*=}"
         case "$k" in
             BOT_TOKEN) bot="$v" ;;     CHAT_ID) chat="$v" ;;     FILE_ID) fid="$v" ;;
-            VPS_PROVIDER) vp="$v" ;;   VPS_PRICE) vc="$v" ;;     VPS_EXPIRY_DATE) ve="$v" ;;
-            VPS_EXPIRY_SET) vs="$v" ;;
         esac
     done < "$pl"
     rm -f "$pl"
@@ -6369,7 +6360,6 @@ tg_restore_token() {    # "Restore via eyad-migrate:// token" (also accepts the 
     BOT_TOKEN="$bot"; CHAT_ID="$chat"; BACKUP_PASS="$pass"
     ok "Token opened: backup file $fid"
     if tg_download "$fid" && PRO_RESTORE_PASS="$pass" pro_restore "$TG_FILE"; then
-        vps_apply_token "$vp" "$vc" "$ve" "$vs"
         return 0
     fi
     pause; return 1
@@ -6467,7 +6457,7 @@ pro_menu() {
     local c
     while true; do
         ui_page "PRO TOOLS"
-        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Backup & Restore (.enc / token)" "5:Long-term SSL" "6:24/7 Port Watchdog" "7:Device limits" "8:VPS Info & Expiry Countdown" "9:Local Backup & Restore"
+        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Backup & Restore (.enc / token)" "5:Long-term SSL" "6:24/7 Port Watchdog" "7:Device limits" "8:Local Backup & Restore"
         ui_select c
         case "$c" in
             1) pro_telegram_setup ;;
@@ -6477,8 +6467,7 @@ pro_menu() {
             5) pro_ssl_menu ;;
             6) pro_watchdog_menu ;;
             7) pro_limits_menu ;;
-            8) vps_menu ;;
-            9) backup_menu ;;
+            8) backup_menu ;;
             menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
@@ -7536,11 +7525,10 @@ def status_text():
     disk = shutil.disk_usage("/")
     up = int(float(read_lines("/proc/uptime")[0].split()[0]))
     online = run(MENU, "--online-count").stdout.strip() or "?"
-    vps = run(MENU, "--vps-short").stdout.strip() or "Not set"
     return ("📊 <b>حالة السيرفر</b>\n<b>CPU:</b> %.0f%%\n<b>RAM:</b> %d / %d MB\n<b>Disk:</b> %.1f / %.1f GB\n"
-            "<b>Uptime:</b> %dd %dh %dm\n<b>Online:</b> %s\n<b>VPS:</b> %s") % (
+            "<b>Uptime:</b> %dd %dh %dm\n<b>Online:</b> %s") % (
         cpu_percent(), used, mem["MemTotal"] // 1024, disk.used / GIB, disk.total / GIB,
-        up // 86400, up % 86400 // 3600, up % 3600 // 60, html.escape(online), html.escape(vps))
+        up // 86400, up % 86400 // 3600, up % 3600 // 60, html.escape(online))
 
 
 def make_and_send(kind, plan):
@@ -7806,7 +7794,6 @@ pro_daily_maintenance() {   # CLI: menu --daily-vip-maintenance
         pro_healthy "$s" || failed+="$s "
     done
     exec 9>&-
-    vps_check
     while IFS='|' read -r p n m st; do
         case "$st" in active) active=$((active+1)) ;; expired) expired=$((expired+1)) ;; limit|quota|suspended) susp=$((susp+1)) ;; esac
     done < <(eg list)
@@ -8246,19 +8233,6 @@ count_online() {   # SSH sessions + Xray users seen in the access log during the
         x="$(tail -n 4000 /var/log/xray/access.log | awk -v c="$cut" '($1" "$2)>=c && / accepted .*email: /{u[$NF]=1} END{n=0; for(k in u) n++; print n}')"
     fi
     echo $(( ${s:-0} + ${x:-0} ))
-}
-
-vps_short() {
-    local exp left
-    [[ -f "$VPS_META" ]] || { echo "Not set (PRO TOOLS → 8)"; return; }
-    vps_load
-    exp="$(vps_epoch "$V_EXPIRY")"
-    [[ -n "$exp" ]] || { echo "Not set (PRO TOOLS → 8)"; return; }
-    left=$(( exp - $(date +%s) ))
-    [[ "$V_PROVIDER" != "Not Set" ]] && printf '%s · ' "$V_PROVIDER"
-    if (( left <= 0 )); then printf 'EXPIRED'; else printf '%dd %dh left' $(( left/86400 )) $(( left%86400/3600 )); fi
-    [[ "$V_SET" == 1 ]] || printf ' (estimate)'
-    echo
 }
 
 main "$@"
