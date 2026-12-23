@@ -7,8 +7,10 @@
 # ============================================================================
 
 SCRIPT_URL="https://raw.githubusercontent.com/eyadtech2/eyadtech2-vps/main/install.sh"
-SCRIPT_VERSION="v4.0"
-SCRIPT_BUILD="${SCRIPT_VERSION}-ui1"   # bump to force the auto-update on existing servers
+SCRIPT_VERSION="v4.1"
+SCRIPT_BUILD="v4.1"
+# box padding counts characters, so a UTF-8 locale is required
+[[ "$(locale charmap 2>/dev/null)" == "UTF-8" ]] || export LC_ALL=C.UTF-8   # bump to force the auto-update on existing servers
 OWNER_NAME="EYAD TECH"      # يظهر فـ خانة OWNER (بدّلو بـ t.me/اسمك إلا بغيتي)
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"   # cron has a short PATH
@@ -80,7 +82,7 @@ check_os() {
     . /etc/os-release 2>/dev/null
     case "${ID:-}" in
         ubuntu|debian) ;;
-        *) err "Unsupported OS. Use Ubuntu 20.04/22.04 or Debian."; exit 1 ;;
+        *) err "Unsupported OS. Use Ubuntu 20.04/22.04/24.04 or Debian."; exit 1 ;;
     esac
 }
 
@@ -551,7 +553,7 @@ upgrade_ssh_ws() {
     run_step "Updating Nginx (80/8080/443...)" refresh_nginx || { warn "Nginx update failed. Last log lines:"; tail -5 "$LOG_FILE"; sleep 4; return 1; }
     run_step "Installing extra tools (limiter/stats/msg)" setup_v2_components || true
     run_step "BadVPN UDPGW (first build takes a few min)" udpgw_setup || true
-    run_step "Hysteria v1.3.5"                 hy_auto || warn "Hysteria skipped (main menu -> 12)."
+    run_step "Hysteria v1.3.5"                 hy_auto || warn "Hysteria skipped (menu → 9)."
     STEP_T=0
     echo "$SCRIPT_BUILD" > "$APP_DIR/.version"
     echo; ok "Update done: SSH + all protocols on 80 / 443 / 8080 ..."
@@ -645,27 +647,27 @@ full_install() {
     run_step "Writing Xray config"                   write_xray_config|| return 1
     run_step "VLESS Reality + XHTTP"                 xray_upgrade_inbounds || warn "VLESS inbounds not added."
     run_step "Configuring firewall (UFW)"            setup_firewall   || return 1
-    run_step "Fail2Ban (SSH protection)"              f2b_install || warn "Fail2Ban skipped - retry from menu -> Tools -> Security -> Fail2Ban."
+    run_step "Fail2Ban (SSH protection)"              f2b_install || warn "Fail2Ban skipped - retry from menu → 11 → 2."
     run_step "BadVPN UDPGW (compiling)"              udpgw_setup || true
     run_step "Installing extra tools (limiter/stats/msg)" setup_v2_components || true
     ui_phase "PHASE 3 · SSL, SECURITY & AUTOMATION" "Certificate, extra engines, shortcut"
     if ! run_step "Nginx + SSL certificate" issue_ssl "$INSTALL_DOMAIN" "$INSTALL_EMAIL"; then
         if ! ssl_fail_hint; then warn "SSL step failed. Last log lines:"; tail -8 "$LOG_FILE"; fi
-        warn "Retry later: menu -> 6) Domain Setup (check ports 80/443 at your VPS provider)."
+        warn "Retry later: menu → 10 (check ports 80/443 at your VPS provider)."
     fi
     fallback_active && warn "Let's Encrypt is not ready: a temporary certificate is active, retried every 15 minutes."
     if ! udp_available || ! udpc_installed; then
-        run_step "UDP Custom (HTTP Custom)" udpc_auto_install || { warn "UDP Custom skipped - retry from menu → 7."; tail -n 5 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
+        run_step "UDP Custom (HTTP Custom)" udpc_auto_install || { warn "UDP Custom skipped - retry from menu → 6."; tail -n 5 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
     fi
     if [[ -n "$INSTALL_DOMAIN" ]] && ! sdns_installed; then
         run_step "SlowDNS (dnstt, takes 1-3 min)" sdns_auto_install "$INSTALL_DOMAIN" && [[ -n "$CF_ZONE" ]] && { run_step "Cloudflare DNS records (SlowDNS)" cf_setup_slowdns "$(sdns_ns)" "$(sdns_nshost)" || warn "Add the SlowDNS records manually (shown below)."; }
-        sdns_installed || { warn "SlowDNS skipped - retry from menu → 8."; tail -n 6 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
+        sdns_installed || { warn "SlowDNS skipped - retry from menu → 7."; tail -n 6 "$LOG_FILE" | cut -c1-110 | sed 's/^/      /'; }
     fi
     if [[ -c /dev/net/tun ]] && ! ovpn_installed; then
         run_step "OpenVPN XOR 1194 (UDP+TCP, auto)" ovpn_auto_xor_setup \
-            || warn "OpenVPN XOR skipped - retry from menu → 9 → 1 (see $LOG_FILE)."
+            || warn "OpenVPN XOR skipped - retry from menu → 8 → 1 (see $LOG_FILE)."
     fi
-    run_step "Hysteria v1.3.5" hy_auto || warn "Hysteria skipped - retry from menu → 12."
+    run_step "Hysteria v1.3.5" hy_auto || warn "Hysteria skipped - retry from menu → 9."
     vps_init
     if ! run_step "Installing 'menu' shortcut + cron" install_shortcut; then
         warn "Shortcut not installed (check SCRIPT_URL). You can still run this script directly."
@@ -720,7 +722,7 @@ draw_header() {
     up="$(uptime -p | sed 's/^up //; s/ weeks\?/w/; s/ days\?/d/; s/ hours\?/h/; s/ minutes\?/m/; s/,//g')"
     dom="$(get_domain)"; badge="$(tls_badge)"; [[ -z "$dom" ]] && dom="Not Set"
     cpu_fast
-    cols="$(ui_cols)"; bw=$(( cols - 24 )); (( bw > 30 )) && bw=30; (( bw < 10 )) && bw=10
+    cols="$(ui_cols)"; bw=$(( cols - 28 )); (( bw > 30 )) && bw=30; (( bw < 10 )) && bw=10
 
     ui_banner
     ui_title "SYSTEM & HOST"
@@ -740,7 +742,7 @@ draw_header() {
     ui_kv "OWNER" "$OWNER_NAME"
 
     ui_sec "ENGINES"
-    ncol=2; (( cols >= 44 )) && ncol=3; (( cols >= 70 )) && ncol=5
+    ncol=2; (( cols >= 45 )) && ncol=3; (( cols >= 71 )) && ncol=5
     for spec in "SSH|0|ssh sshd" "SSH-WS|0|eyad-ws-ssh" "NGINX|0|nginx" "XRAY|0|xray" "HAPROXY|1|haproxy" \
                 "UDP-CUSTOM|1|udp-custom udp_custom udpcustom" "SLOWDNS|1|eyad-slowdns" \
                 "OPENVPN|1|eyad-openvpn@udp eyad-openvpn@tcp openvpn-server@eyad-udp openvpn-server@eyad-tcp" \
@@ -749,9 +751,9 @@ draw_header() {
         # shellcheck disable=SC2086
         line+="$(svc_chip "$label" "$opt" $units)$(printf '%*s' $(( 11 - ${#label} )) '')"
         i=$(( i + 1 ))
-        if (( i % ncol == 0 )); then printf '  %b│%b %b\n' "$BD" "$N" "$line"; line=""; fi
+        if (( i % ncol == 0 )); then _ui_line "$line"; line=""; fi
     done
-    [[ -n "$line" ]] && printf '  %b│%b %b\n' "$BD" "$N" "$line"
+    [[ -n "$line" ]] && _ui_line "$line"
 
     ui_sec "ACCOUNTS"
     ui_row "${BGC} ONLINE $(count_online) ${N}"
@@ -802,7 +804,7 @@ print_links() {
         echo
     else
         warn "Port 443 is NOT available (no SSL certificate, or HAProxy is down)."
-        info "Fix: menu → 6 → 6 (DOMAIN & SSL) → 1, then SERVER TOOLS → 10 (self-test)."
+        info "Fix: menu → 10 → 1, then menu → 11 → 9 → 2 (self-test)."
     fi
     if [[ "$proto" == "trojan" ]] && ! tls_up; then warn "Trojan needs TLS - the port-80 link below usually does NOT work in v2ray apps."; fi
     ui_head "${proto^^} · NON-TLS · 80"
@@ -988,26 +990,25 @@ main_menu() {
     STEP_T=0
     while true; do
         draw_header
-        IN_MAIN_MENU=1
         ui_opts "@PROTOCOLS & ACCOUNTS" "1:SSH Manager" "2:VMess Manager" "3:VLESS Manager" "4:Trojan Manager" "5:Shadowsocks" \
-            "@TUNNEL & UDP ENGINES" "7:UDP Custom" "8:SlowDNS" "9:OpenVPN" "12:Hysteria v1.3.5" \
-            "@SYSTEM & PRO TOOLS" "6:Settings" "10:Tools" "11:PRO TOOLS" "0:Exit"
+            "@TUNNEL & UDP ENGINES" "6:UDP Custom" "7:SlowDNS" "8:OpenVPN XOR" "9:Hysteria v1.3.5" \
+            "@SYSTEM & PRO TOOLS" "10:Domain & SSL" "11:Server & Security" "12:PRO TOOLS"
         ui_select c
-        IN_MAIN_MENU=0
         case "$c" in
             1) ssh_menu ;;
             2) xray_menu vmess  "VMess" ;;
             3) xray_menu vless  "VLESS" ;;
             4) xray_menu trojan "Trojan" ;;
             5) xray_menu ss     "Shadowsocks" ;;
-            6) eyad_menu ;;
-            7) udpc_menu ;;
-            8) sdns_menu ;;
-            9) ovpn_menu ;;
-            10) tools_menu ;;
-            11) pro_menu ;;
-            12) hy_menu ;;
-            0) clear; exit 0 ;;
+            6) udpc_menu ;;
+            7) sdns_menu ;;
+            8) ovpn_menu ;;
+            9) hy_menu ;;
+            10) domain_menu ;;
+            11) server_menu ;;
+            12) pro_menu ;;
+            exit|x) clear; exit 0 ;;
+            menu) ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -1049,6 +1050,7 @@ main() {
         while true; do
             ui_welcome
             ui_select first
+            [[ "$first" == exit || "$first" == x ]] && exit 0
             [[ "$first" == 2 ]] || break
             pro_migrate_menu && { main_menu; return; }
             confirm "Restore did not finish. Back to the first screen?" || exit 1
@@ -1204,7 +1206,7 @@ ssh_edit() {
     ssh_list_inline
     ui_in "Username" u
     if ! { valid_name "$u" && ssh_is_managed "$u"; }; then err "User not found or protected."; pause; return; fi
-    ui_opts "1:Change password" "2:Set expiry (days from today)" "3:Connection limit" "4:Lock / Unlock" "0:Back"
+    ui_opts "1:Change password" "2:Set expiry (days from today)" "3:Connection limit" "4:Lock / Unlock"
     ui_select c
     case "$c" in
         1) ui_in "New password (empty = random)" p; [[ -z "$p" ]] && p="$(rand_pass)"
@@ -1218,7 +1220,7 @@ ssh_edit() {
            else
                if eg suspend ssh "$u" suspended; then ok "Account locked."; else err "Failed."; fi
            fi ;;
-        0) return ;;
+        menu) return ;;
         *) warn "Invalid option" ;;
     esac
     pause
@@ -1334,7 +1336,7 @@ xray_edit_user() {   # proto label
     valid_name "$name" || { err "Invalid name."; pause; return; }
     email="${name}@${proto}"
     grep -q "^${proto}|${name}|" "$DB_FILE" || xray_user_exists "$tag" "$email" || { err "User not found."; pause; return; }
-    ui_opts "1:Extend validity (add days)" "2:Regenerate secret" "0:Back"
+    ui_opts "1:Extend validity (add days)" "2:Regenerate secret"
     ui_select c
     case "$c" in
         1) ask_num "Add days" 30 1 3650 || { pause; return; }
@@ -1357,7 +1359,7 @@ xray_edit_user() {   # proto label
                backup_mark_dirty
                ok "Secret regenerated (old links stop working)."; print_links "$proto" "$id" "$name"
            else err "Failed."; fi ;;
-        0) return ;;
+        menu) return ;;
         *) warn "Invalid option" ;;
     esac
     pause
@@ -1543,7 +1545,7 @@ dm_install() {
 
 dm_renew() {
     ui_page "Renew SSL now"
-    if origin_active; then info "Cloudflare Origin certificate: nothing to renew (option 12 shows its expiry)."; pause; return; fi
+    if origin_active; then info "Cloudflare Origin certificate: nothing to renew (option 10 shows its expiry)."; pause; return; fi
     if certbot renew --no-random-sleep-on-renew 2>&1 | tail -12; then systemctl reload nginx 2>/dev/null; fi
     pause
 }
@@ -1807,7 +1809,7 @@ sec_users() {
         awk -F: '$3==0 || ($3>=1000 && $1!="nobody"){print $1, $3}' /etc/passwd | while read -r u id; do
             ui_trow "$id" "$u" "$(passwd -S "$u" 2>/dev/null | awk '{print ($2=="L")?"locked":"open"}')" "$(id -nG "$u" | tr ' ' ',')"
         done
-        echo; ui_opts "1:Lock user" "2:Unlock user" "3:Add to sudo" "4:Remove from sudo" "0:Back"
+        echo; ui_opts "1:Lock user" "2:Unlock user" "3:Add to sudo" "4:Remove from sudo"
         ui_select c
         case "$c" in
             1|2|3|4)
@@ -1820,7 +1822,7 @@ sec_users() {
                     4) if [[ "$(getent group sudo | cut -d: -f4 | tr ',' '\n' | grep -vc "^$u\$")" -lt 1 ]]; then err "Refused: $u is the only sudo user."
                        else confirm "Remove $u from sudo?" && gpasswd -d "$u" sudo >/dev/null && ok "Removed."; fi ;;
                 esac; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -2025,7 +2027,7 @@ backup_schedule() {
     local c k
     ui_page "Schedule backups"
     echo -e "  ${Y}Current:${N} $(cat /etc/cron.d/eyadtech-backup 2>/dev/null | awk '!/^#/ && NF{print $1,$2,$3,$4,$5}' || true)   ${Y}Keep:${N} $(backup_keep)"
-    ui_opts "1:Daily 03:00" "2:Weekly (Sunday 03:00)" "3:Off" "4:Set copies to keep" "0:Back"
+    ui_opts "1:Daily 03:00" "2:Weekly (Sunday 03:00)" "3:Off" "4:Set copies to keep"
     ui_select c
     case "$c" in
         1) echo '0 3 * * * root /usr/local/bin/menu --backup >/dev/null 2>&1' > /etc/cron.d/eyadtech-backup; ok "Daily backup enabled (unencrypted, root-only folder)." ;;
@@ -2033,7 +2035,7 @@ backup_schedule() {
         3) rm -f /etc/cron.d/eyadtech-backup; ok "Scheduled backups off." ;;
         4) ask_num "Copies to keep" 7 1 100 || { pause; return; }; k="$NUM"
            mkdir -p "$APP_DIR"; echo "KEEP=$k" > "$APP_DIR/backup.conf"; backup_prune; ok "Keeping the newest $k backups." ;;
-        0) return ;;
+        menu) return ;;
         *) warn "Invalid option" ;;
     esac
     pause
@@ -2043,8 +2045,9 @@ backup_manage() {
     local c
     ui_page "Manage old backups"
     backup_list || { pause; return; }
-    echo; ui_opts "1:Delete one" "2:Delete all older than the newest $(backup_keep)" "0:Back"
+    echo; ui_opts "1:Delete one" "2:Delete all older than the newest $(backup_keep)"
     ui_select c
+    [[ "$c" == menu ]] && return
     case "$c" in
         1) backup_pick && confirm "Delete $(basename "$PICKED")?" && rm -f "$PICKED" && ok "Deleted." ;;
         2) confirm "Prune to the newest $(backup_keep)?" && backup_prune && ok "Done." ;;
@@ -2129,6 +2132,7 @@ logs_search() {
     ui_in "Text to search" q; [[ -n "$q" ]] || { pause; return; }
     ui_opts "1:System" "2:SSH" "3:Xray" "4:Nginx error log"
     ui_select src
+    [[ "$src" == menu ]] && return
     echo
     case "$src" in
         1) journalctl --no-pager -n 5000 -o short 2>/dev/null | grep -iF -- "$q" | tail -40 ;;
@@ -2145,6 +2149,7 @@ logs_live() {
     ui_page "Live logs  (Ctrl+C to stop)"
     ui_opts "1:System" "2:SSH" "3:Xray" "4:Nginx"
     ui_select src
+    [[ "$src" == menu ]] && return
     trap '' INT
     case "$src" in
         1) ( trap - INT; exec journalctl -f -n 20 --no-pager ) ;;
@@ -2169,6 +2174,7 @@ tools_restart() {
     case "$c" in
         1) s="xray" ;; 2) s="nginx" ;; 3) s="ssh" ;; 4) s="eyad-ws-ssh" ;;
         5) s="xray nginx haproxy eyad-ws-ssh eyad-udpgw eyad-hysteria eyadtech-limiter eyadtech-tgbot" ;;
+        menu) return ;;
         *) warn "Invalid option"; pause; return ;;
     esac
     if [[ "$s" == "nginx" ]] && ! nginx -t >/dev/null 2>&1; then err "nginx config test failed - not restarting."; pause; return; fi
@@ -2370,7 +2376,8 @@ msg_set_user() {
         3) [[ -s "$MSG_DIR/user_${u}.txt" ]] || { err "$u has no custom message."; pause; return; }
            sed -i "/^${u}|/d" "$MSG_DIR/users.db"; echo "${u}|on" >> "$MSG_DIR/users.db"; msg_apply_banner && ok "On." ;;
         4) sed -i "/^${u}|/d" "$MSG_DIR/users.db"; echo "${u}|off" >> "$MSG_DIR/users.db"; msg_apply_banner && ok "$u will see no message." ;;
-        *) warn "Invalid option" ;;
+        menu) return ;;
+            *) warn "Invalid option" ;;
     esac
     pause
 }
@@ -2403,7 +2410,7 @@ msg_proto_note() {
     echo -e "  The note is added to every exported account file / QR page instead.\n"
     ui_opts "1:VMess" "2:VLESS" "3:Trojan" "4:Shadowsocks"
     ui_in "Protocol" p
-    case "$p" in 1) p=vmess ;; 2) p=vless ;; 3) p=trojan ;; 4) p=ss ;; *) warn "Invalid option"; pause; return ;; esac
+    case "$p" in 1) p=vmess ;; 2) p=vless ;; 3) p=trojan ;; 4) p=ss ;; menu) return ;; *) warn "Invalid option"; pause; return ;; esac
     ui_opts "1:Set / edit" "2:Delete"
     ui_select c
     case "$c" in
@@ -2433,7 +2440,7 @@ setup_v2_components() {
 # ============================================================================
 #  UI COMPONENTS  -  one visual system for every page
 #    ui_page "TITLE"            banner + status line + framed title
-#    ui_opts "1:Label" ... "0:Back"   framed option list (2 columns / 1 on narrow terminals)
+#    ui_opts "1:Label" ...   framed option list (2 columns / 1 on narrow terminals)
 #    ui_select VAR / ui_in "Label" VAR   styled prompts
 #    ui_top / ui_sep / ui_bot / ui_row   frame pieces
 #    ok / err / warn / info              SUCCESS green, ERROR red, WARNING yellow, INFO blue
@@ -2547,12 +2554,12 @@ install_summary() {
     fi
     if sdns_installed; then
         sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"
-        ui_title "SLOWDNS PUBLIC KEY (menu → 8)"
+        ui_title "SLOWDNS PUBLIC KEY (menu → 7)"
         ui_val "$G" "$(sdns_pub)"
         ui_bot
     fi
     if hy_installed; then
-        ui_title "HYSTERIA v1 (menu → 12)"
+        ui_title "HYSTERIA v1 (menu → 9)"
         ui_kv "UDP port" "$(hy_port)"
         ui_kv "Obfs" "$(hy_obfs)"
         ui_bot
@@ -2565,7 +2572,7 @@ install_summary() {
         ui_bot
     fi
     if ovpn_installed; then
-        ui_title "OPENVPN XOR (menu → 9 → 2)"
+        ui_title "OPENVPN XOR (menu → 8 → 2)"
         ui_kv "Ports" "$(ovpn_port udp)/udp · $(ovpn_port tcp)/tcp"
         ui_val "$G" "$(ovpn_client_file udp)"
         ui_val "$G" "$(ovpn_client_file tcp)"
@@ -2585,10 +2592,47 @@ ui_cols() {
 _ui_dash() { local n="$1" s; (( n < 1 )) && return; printf -v s '%*s' "$n" ''; printf '%s' "${s// /─}"; }
 ui_hr()   { _ui_dash $(( $(ui_cols) - 4 )); }
 ui_rule() { printf "  %b%s%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_top()  { printf "  %b╭%s%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_sep()  { printf "  %b├%s%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_bot()  { printf "  %b╰%s%b\n" "$BD" "$(ui_hr)" "$N"; }
-ui_row()  { _ui_wrap "  ${BD}│${N} " "  ${BD}│${N} " $(( $(ui_cols) - 4 )) "$*"; }
+ui_top()  { printf "  %b╭%s╮%b\n" "$BD" "$(ui_hr)" "$N"; }
+ui_sep()  { printf "  %b├%s┤%b\n" "$BD" "$(ui_hr)" "$N"; }
+ui_bot()  { printf "  %b╰%s╯%b\n" "$BD" "$(ui_hr)" "$N"; }
+_ui_line() {   # _ui_line <text>   one closed box row; the text must already fit (ui_cols - 6)
+    local s cols pad
+    printf -v s '%b' "$1"
+    cols="$(ui_cols)"; _ui_strip "$s"
+    pad=$(( cols - 6 - ${#_UI_PLAIN} )); (( pad < 0 )) && pad=0
+    # the column jump keeps the right border in place even with double-width characters (emoji)
+    printf '  %b│%b %s\033[0m%*s\033[%dG %b│%b\n' "$BD" "$N" "$s" "$pad" '' $(( cols - 1 )) "$BD" "$N"
+}
+_ui_fold() {   # <width> <text>   word wrap to lines of at most <width>; only over-long words are split
+    local room="$1" s word line="" len=0 wl carry="" start="" rest head
+    printf -v s '%b' "$2"
+    _ui_strip "$s"
+    if (( ${#_UI_PLAIN} <= room )); then printf '%s\n' "$s"; return; fi
+    local -a words=()
+    read -ra words <<< "$s"
+    for word in "${words[@]}"; do
+        _ui_strip "$word"; wl=${#_UI_PLAIN}
+        if (( len > 0 && len + 1 + wl > room )); then
+            printf '%s%s\033[0m\n' "$start" "$line"; start="$carry"; line=""; len=0
+        fi
+        if (( wl > room )); then    # a path or key longer than the box (colours dropped for this word)
+            head="$_UI_PLAIN"
+            while (( ${#head} > room )); do printf '%s%s\033[0m\n' "$start" "${head:0:room}"; head="${head:room}"; done
+            word="$head"; wl=${#head}
+        fi
+        if (( len > 0 )); then line+=" $word"; len=$(( len + 1 + wl )); else line="$word"; len=$wl; fi
+        rest="$word"
+        while [[ $rest =~ $_UI_RE ]]; do
+            if [[ "${BASH_REMATCH[0]}" == $'\033[0m' ]]; then carry=""; else carry+="${BASH_REMATCH[0]}"; fi
+            rest="${rest#*"${BASH_REMATCH[0]}"}"
+        done
+    done
+    printf '%s%s\033[0m\n' "$start" "$line"
+}
+ui_row()  {
+    local l
+    while IFS= read -r l; do _ui_line "${l//\\/\\\\}"; done < <(_ui_fold $(( $(ui_cols) - 6 )) "$*")
+}
 
 ui_gradient() {   # ui_gradient "plain text"  -> per-letter gradient (256 colours) or plain cyan
     local t="$1" i n=${#1} k
@@ -2657,43 +2701,37 @@ ui_page() {   # ui_page "SECTION › PAGE"
 }
 draw_header_mini() { ui_page "EYAD TECH"; }   # kept for old call sites
 
-ui_opts() {   # ui_opts "@SECTION" "1:Create user" "2:Delete user" ... "0:Back"
-    local cols lw item k l cell left="" i=0 zero="" two=0
-    cols="$(ui_cols)"
-    lw=$(( (cols - 9) / 2 - 6 )); (( cols >= 56 )) && two=1
-    _ui_flush() { [[ -n "$left" ]] && printf '  %b│%b %s\n' "$BD" "$N" "$left"; left=""; i=0; }
+ui_opts() {   # ui_opts "@SECTION" "1:Create user" "2:Delete user" ...
+    local cols inner half lw item k l cell left="" i=0 two=0 first w
+    cols="$(ui_cols)"; inner=$(( cols - 6 ))
+    half=$(( (inner - 2) / 2 )); lw=$(( half - 6 )); (( cols >= 56 )) && two=1
+    _ui_flush() { [[ -n "$left" ]] && _ui_line "$left"; left=""; i=0; }
     ui_top
     for item in "$@"; do
         if [[ "$item" == @* ]]; then
             _ui_flush; ui_row "${B}${item#@}${N}"; continue
         fi
         k="${item%%:*}"; l="${item#*:}"
-        if [[ "$k" == "0" ]]; then zero="$l"; continue; fi
         if (( ! two || ${#l} > lw )); then
             _ui_flush
-            _ui_wrap "  ${BD}│${N} ${C}$(printf '%3s' "$k")${N} ${BD}▸${N} " "  ${BD}│${N}       " $(( cols - 10 )) "$l"
+            first="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} "
+            while IFS= read -r w; do _ui_line "${first}${w}"; first="      "; done < <(_ui_fold $(( inner - 6 )) "$l")
             continue
         fi
-        cell="$(printf '%b%3s%b %b▸%b %s' "$C" "$k" "$N" "$BD" "$N" "$(_ui_pad "$l" "$lw")")"
-        if (( i % 2 == 0 )); then left="$cell"; else printf '  %b│%b %s  %s\n' "$BD" "$N" "$left" "$cell"; left=""; fi
+        cell="${C}$(printf '%3s' "$k")${N} ${BD}▸${N} $(_ui_pad "$l" "$lw")"
+        if (( i % 2 == 0 )); then left="$cell"; else _ui_line "${left}  ${cell}"; left=""; fi
         i=$((i+1))
     done
     _ui_flush
     unset -f _ui_flush
-    if [[ -n "$zero" && "${IN_MAIN_MENU:-0}" == 1 ]]; then
-        ui_sep
-        printf '  %b│%b %b%3s < %s%b\n' "$BD" "$N" "$R" "0" "$zero" "$N"
-    fi
     ui_bot
-    [[ -n "$zero" && "${IN_MAIN_MENU:-0}" != 1 ]] && ui_note "Type 'menu' to go back"
-    return 0
 }
 
-ui_select() {   # "menu" = back in every submenu (0 keeps working)
-    read -rp "$(printf '%b' "  ${C}❯${N} ${W}Select${N} ${BD}›${N} ")" "$1" || return
+ui_select() {   # "menu" = back in every submenu, "exit" / "x" = shell (main menu only)
+    read -rp "$(printf '%b' "  ${C}❯${N} ${W}Select${N} ${BD}›${N} ")" "$1" || { echo; exit 0; }   # input closed
     local _v="${!1}"
     _v="${_v//[[:space:]]/}"
-    [[ "${_v,,}" == "menu" && "${IN_MAIN_MENU:-0}" != 1 ]] && _v="0"
+    case "${_v,,}" in menu|exit|x) _v="${_v,,}" ;; esac
     printf -v "$1" '%s' "$_v"
 }
 ui_in() {     # ui_in "Label" VAR     (locals are prefixed so they never shadow VAR)
@@ -2715,15 +2753,18 @@ confirm() {
 pause() { echo; read -rp "$(printf '%b' "  ${D}↵ Press ENTER to continue${N} ")" _; }
 
 ui_rowr() {   # user text, printed literally
-    local l
-    while IFS= read -r l; do printf '  %b│%b %s\n' "$BD" "$N" "$l"; done < <(printf '%s\n' "$*" | fold -s -w $(( $(ui_cols) - 4 )))
+    local l w=$(( $(ui_cols) - 6 )) t="${*//$'\t'/    }"
+    while IFS= read -r l; do _ui_line "${l//\\/\\\\}"; done < <(printf '%s\n' "$t" | fold -s -w "$w")
 }
 ui_kv() {     # ui_kv <label> <value>    a value that does not fit goes on its own clean line
-    if (( ${#2} + 17 <= $(ui_cols) )); then
-        printf '  %b│%b %b%s%b %b›%b %b%s%b\n' "$BD" "$N" "$D" "$(_ui_pad "$1" 10)" "$N" "$BD" "$N" "$W" "$2" "$N"
+    local v="${2//\\/\\\\}" cols; cols="$(ui_cols)"
+    if (( ${#2} + 19 <= cols )); then
+        _ui_line "${D}$(_ui_pad "$1" 10)${N} ${BD}›${N} ${W}${v}${N}"
     else
-        printf '  %b│%b %b%s%b %b›%b\n' "$BD" "$N" "$D" "$1" "$N" "$BD" "$N"
-        if (( ${#2} + 6 <= $(ui_cols) )); then printf '  %b│%b   %b%s%b\n' "$BD" "$N" "$W" "$2" "$N"; else ui_val "$W" "$2"; fi
+        _ui_line "${D}$1${N} ${BD}›${N}"
+        if (( ${#2} + 8 <= cols )); then _ui_line "  ${W}${v}${N}"
+        elif [[ "$2" == *" "* ]]; then ui_row "${W}$2${N}"      # plain text wraps inside the box
+        else ui_val "$W" "$2"; fi                              # keys / links stay copy-ready
     fi
 }
 ui_val()  { printf '%b%s%b\n' "$1" "$2" "$N"; }   # copy-ready: no border, no indent
@@ -2990,7 +3031,7 @@ selftest_run() {
         fi
         [[ -f "$APP_DIR/.tls_fallback" ]] && echo -e "  ${Y}[WARN]${N} HAProxy failed - Nginx fallback active: TLS + WebSocket work, SSH-over-SSL does not"
     else
-        echo -e "  ${Y}[--]${N}   no SSL certificate yet (443 is closed)  -> menu > 6 > 6 > 1"
+        echo -e "  ${Y}[--]${N}   no SSL certificate yet (443 is closed)  -> menu > 10 > 1"
     fi
     xray run -test -c "$XRAY_CONF" >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   xray config valid" || { echo -e "  ${R}[FAIL]${N} xray config"; bad=$((bad+1)); }
     nginx -t >/dev/null 2>&1 && echo -e "  ${G}[OK]${N}   nginx config valid" || { echo -e "  ${R}[FAIL]${N} nginx config"; bad=$((bad+1)); }
@@ -3030,7 +3071,7 @@ selftest_run() {
 }
 
 tools_selftest() {
-    ui_page "SERVER TOOLS  ›  SELF-TEST"
+    ui_page "SERVER & SECURITY  ›  SELF-TEST"
     selftest_run
     pause
 }
@@ -3084,7 +3125,7 @@ ssh_formats() {     # ssh_formats <user> <pass>  -> prints verified blocks, sets
     ui_val "$G" "$FMT_WS"
     ui_sep
     if [[ "$r2" == OK* ]]; then ui_row "${W}SSL · 443${N} $(ui_pill verified)"
-    else ui_row "${W}SSL · 443${N} ${BG_BAD} NOT WORKING ${N} ${r2}"; ui_row "${Y}fix: menu → 6 → 6 (DOMAIN & SSL), then SERVER TOOLS → self-test${N}"; fi
+    else ui_row "${W}SSL · 443${N} ${BG_BAD} NOT WORKING ${N} ${r2}"; ui_row "${Y}fix: menu → 10 → 7, then 11 → 9 → 2${N}"; fi
     ui_val "$G" "$FMT_SSL"
     ui_sep
     if udp_available; then
@@ -3094,7 +3135,7 @@ ssh_formats() {     # ssh_formats <user> <pass>  -> prints verified blocks, sets
         ui_row "${D}1-65535 is a port range for the client, not a list of open ports.${N}"
     else
         ui_row "${W}UDP CUSTOM${N} ${BG_OFF} NOT INSTALLED ${N}"
-        ui_row "${D}Install it from the main menu → 7.${N}"
+        ui_row "${D}Install it from the main menu → 6.${N}"
     fi
     ui_sep
     if sdns_available; then
@@ -3102,9 +3143,9 @@ ssh_formats() {     # ssh_formats <user> <pass>  -> prints verified blocks, sets
         ui_row "${W}SLOWDNS${N} $(ui_pill active)"
         while IFS= read -r l; do ui_val "$G" "$l"; done <<<"$FMT_SDNS"
     elif sdns_installed; then
-        ui_row "${W}SLOWDNS${N} $(ui_pill stopped) menu → 8 → 3"
+        ui_row "${W}SLOWDNS${N} $(ui_pill stopped) menu → 7 → 3"
     else
-        ui_row "${W}SLOWDNS${N} ${BG_OFF} NOT INSTALLED ${N} menu → 8"
+        ui_row "${W}SLOWDNS${N} ${BG_OFF} NOT INSTALLED ${N} menu → 7"
     fi
     ui_bot
 }
@@ -3122,7 +3163,7 @@ ssh_copy_menu() {   # uses FMT_*
         local -a mo=("1:Copy SSH WS" "2:Copy SSL")
         [[ -n "$FMT_UDP"  ]] && mo+=("3:Copy UDP")
         [[ -n "$FMT_SDNS" ]] && mo+=("4:Copy SlowDNS")
-        mo+=("5:Copy ALL" "0:Continue")
+        mo+=("5:Copy ALL")
         ui_opts "${mo[@]}"
         ui_select c
         case "$c" in
@@ -3136,7 +3177,7 @@ ssh_copy_menu() {   # uses FMT_*
                printf '\033]52;c;%s\a' "$(printf '%s' "$all" | base64 -w0)"
                echo; ui_top; while IFS= read -r l; do ui_val "$G" "$l"; done <<<"$all"; ui_bot
                info "Copied to your terminal clipboard if supported - otherwise long-press to select." ;;
-            0) return ;;
+            menu|"") return ;;
             *) warn "Invalid option" ;;
         esac
     done
@@ -3171,24 +3212,39 @@ ssh_create() {
 }
 
 ssh_account_details() {
-    local u p lim
+    local u p lim card host
     ui_page "SSH  ›  ACCOUNT DETAILS"
     ssh_list_inline
     ui_in "Username" u
     if ! { valid_name "$u" && id "$u" &>/dev/null; }; then err "User not found."; pause; return; fi
     p="$(ssh_acc_pass "$u")"; lim="$(ssh_limit_get "$u")"
     ui_top
-    ui_row "${Y}Username${N} : ${W}$u${N}"
-    ui_row "${Y}Created ${N} : ${W}$(ssh_acc_created "$u")${N}"
-    ui_row "${Y}Expires ${N} : ${W}$(ssh_exp_text "$u")${N}  ($(ssh_is_expired "$u" && echo expired || echo active))"
-    ui_row "${Y}Limit   ${N} : ${W}${lim:-unlimited}${N}    ${Y}Online${N}: ${W}$(ssh_online "$u")${N}"
+    ui_kv "Username" "$u"
+    ui_kv "Created" "$(ssh_acc_created "$u")"
+    ui_kv "Expires" "$(ssh_exp_text "$u") ($(ssh_is_expired "$u" && echo expired || echo active))"
+    ui_kv "Limit" "${lim:-unlimited}"
+    ui_kv "Online" "$(ssh_online "$u")"
     ui_bot
     if [[ -z "$p" ]]; then
-        echo; warn "The password of this account is not stored (created with an older version, or restored)."
-        info "Set a new one with: SSH → 4 (Edit user) → 1, and the formats will be available."
+        echo; warn "Password not stored. Set one: SSH → 4 → 1."
         pause; return
     fi
-    echo; ssh_formats "$u" "$p"; ssh_copy_menu
+    host="$(get_host)"
+    FMT_WS="${host}:80@${u}:${p}"; FMT_SSL="${host}:443@${u}:${p}"; FMT_UDP=""; FMT_SDNS=""
+    udp_available && FMT_UDP="${host}:1-65535@${u}:${p}"
+    sdns_available && FMT_SDNS="NS: $(sdns_ns)"$'\n'"KEY: $(sdns_pub)"$'\n'"USER: ${u}"$'\n'"PASS: ${p}"
+    echo
+    ui_top
+    if [[ "$(ws_probe 127.0.0.1 80 plain "$host" /)" == OK* ]]; then ui_row "${W}SSH WS · 80${N} $(ui_pill verified)"
+    else ui_row "${W}SSH WS · 80${N} ${BG_BAD} NOT WORKING ${N}"; fi
+    if [[ "$(ssl_ssh_probe 127.0.0.1 443 "$host" send)" == OK* ]]; then ui_row "${W}SSL · 443${N} $(ui_pill verified)"
+    else ui_row "${W}SSL · 443${N} ${BG_BAD} NOT WORKING ${N}"; fi
+    ui_bot; echo
+    card="$(client_card "$u" "$p")"
+    ui_val "$G" "$card"
+    printf '\033]52;c;%s\a' "$(printf '%s' "$card" | base64 -w0)"   # clipboard, where supported
+    echo
+    ssh_copy_menu
 }
 
 ssh_conn_info() {
@@ -3209,7 +3265,7 @@ ssh_conn_info() {
         ui_row "${G}●${N} 443 SSL/TLS (SNI = ${host}) → SSH directly, no payload needed"
         ui_row "${G}●${N} 443 SSL/TLS + payload above also works"
     else
-        ui_row "${Y}▲ Port 443 is closed: no SSL certificate yet (menu → 6 → 6 → 1)${N}"
+        ui_row "${Y}▲ Port 443 is closed: no SSL certificate yet (menu → 10 → 1)${N}"
     fi
     ui_bot
 }
@@ -3222,18 +3278,16 @@ udp_menu() {
         ui_top
         if udp_available; then ui_row "${G}●${N} UDP Custom service: ${W}${UDP_SVC}${N} (active)"
         else ui_row "${Y}○${N} UDP Custom (DOMAIN:1-65535@user:pass): ${Y}not installed${N}"
-             ui_row "  Install it from the main menu → 7 (UDP CUSTOM)."; fi
+             ui_row "  Install it from the main menu → 6."; fi
         if systemctl is-active --quiet eyad-udpgw 2>/dev/null; then ui_row "${G}●${N} UDPGW: ${W}127.0.0.1:7300 / 7200 / 7100${N} (active)"
         else ui_row "${Y}○${N} UDPGW (UDP over SSH): not running"; fi
         ui_bot; echo
-        info "UDPGW lets SSH accounts carry UDP (calls / games) when the app's UDPGW is 127.0.0.1:7300."
-        echo
-        ui_opts "1:Install / start UDPGW" "2:Stop & remove UDPGW" "0:Back"
+        ui_opts "1:Install / start UDPGW" "2:Stop & remove UDPGW"
         ui_select c
         case "$c" in
             1) if udpgw_setup; then ok "UDPGW running on 127.0.0.1:7300, 7200, 7100."; else err "UDPGW setup failed."; fi; pause ;;
             2) confirm "Stop and remove UDPGW?" && { systemctl disable --now eyad-udpgw >/dev/null 2>&1; rm -f /etc/systemd/system/eyad-udpgw.service; systemctl daemon-reload; ok "Removed."; }; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3253,10 +3307,13 @@ msg_saved_color() { local c; c="$(cat "$MSG_DIR/color" 2>/dev/null)"; echo "${c:
 msg_draft_color() { local c; c="$(cat "$MSG_DIR/draft_color" 2>/dev/null)"; echo "${c:-DEFAULT}"; }
 
 msg_paint() {   # msg_paint <color-name> <file>   colored terminal preview
-    local code line
+    local code line part esc
     code="${MSG_COLOR_ANSI[$(msg_color_idx "$1")]}"
     while IFS= read -r line || [[ -n "$line" ]]; do
-        printf "  ${BD}│${N} \033[%sm%s\033[0m\n" "$code" "$line"
+        while IFS= read -r part; do
+            esc="${part//\\/\\\\}"
+            _ui_line "\033[${code}m${esc}\033[0m"
+        done < <(printf '%s\n' "${line//$'\t'/    }" | fold -s -w $(( $(ui_cols) - 6 )))
     done < "$2"
 }
 
@@ -3307,10 +3364,11 @@ msg_colors_pick() {
     ui_page "SERVER MESSAGE  ›  CHANGE COLORS"
     ui_top
     for i in "${!MSG_COLOR_NAMES[@]}"; do
-        printf "  ${BD}│${N} ${G}%3s${N}${Y} ›${N} \033[%sm%s\033[0m\n" "$((i+1))" "${MSG_COLOR_ANSI[$i]}" "${MSG_COLOR_NAMES[$i]}"
+        _ui_line "${G}$(printf '%3s' "$((i+1))")${N}${Y} ›${N} \033[${MSG_COLOR_ANSI[$i]}m${MSG_COLOR_NAMES[$i]}\033[0m"
     done
     ui_bot; echo
     ui_select n
+    [[ "$n" == menu ]] && return
     if [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 15 )); then
         msg_draft_init
         echo "${MSG_COLOR_NAMES[$((n-1))]}" > "$MSG_DIR/draft_color"
@@ -3329,7 +3387,7 @@ msg_edit_text() {   # line editor for the draft
         if [[ -s "$MSG_DIR/draft.txt" ]]; then nl -ba -w3 -s'  ' "$MSG_DIR/draft.txt" | while IFS= read -r l; do ui_rowr "$l"; done
         else ui_row "${Y}(empty)${N}"; fi
         ui_bot; echo
-        ui_opts "1:Replace the whole message" "2:Edit one line" "3:Add a line" "4:Delete a line" "0:Done"
+        ui_opts "1:Replace the whole message" "2:Edit one line" "3:Add a line" "4:Delete a line"
         ui_select c
         case "$c" in
             1) read_multiline
@@ -3344,7 +3402,7 @@ msg_edit_text() {   # line editor for the draft
             3) read -rp "  › " new; printf '%s\n' "$new" >> "$MSG_DIR/draft.txt" ;;
             4) ui_in "Line number to delete" n
                if [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= $(wc -l < "$MSG_DIR/draft.txt") )); then sed -i "${n}d" "$MSG_DIR/draft.txt"; else warn "No such line."; sleep 1; fi ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3363,6 +3421,7 @@ msg_review() {   # SAVE / CHANGE COLORS / EDIT / CANCEL
             2) msg_colors_pick; sleep 1 ;;
             3) msg_edit_text ;;
             4) if confirm "Discard the unsaved message?"; then rm -f "$MSG_DIR/draft.txt" "$MSG_DIR/draft_color"; info "Cancelled."; pause; return; fi ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3372,7 +3431,7 @@ msg_review() {   # SAVE / CHANGE COLORS / EDIT / CANCEL
 msg_edit_entry() {
     local c
     ui_page "SERVER MESSAGE  ›  EDIT MESSAGE"
-    ui_opts "1:Global message (all SSH accounts)" "2:A single account" "3:Notes for VMess / VLESS / Trojan / SS" "0:Back"
+    ui_opts "1:Global message (all SSH accounts)" "2:A single account" "3:Notes for VMess / VLESS / Trojan / SS"
     ui_select c
     case "$c" in
         1) msg_edit_text; msg_review ;;
@@ -3385,6 +3444,7 @@ msg_edit_entry() {
 msg_colors_entry() { msg_draft_init; msg_colors_pick; sleep 1; msg_review; }
 
 msg_preview() {
+    local l
     ui_page "SERVER MESSAGE  ›  PREVIEW"
     info "SAVED message (state: $([[ -f "$MSG_DIR/global_on" ]] && echo ENABLED || echo DISABLED))"
     if [[ -s "$MSG_DIR/ssh_raw.txt" ]]; then ui_top; ui_row "${W}color: $(msg_saved_color)${N}"; ui_sep; msg_paint "$(msg_saved_color)" "$MSG_DIR/ssh_raw.txt"; ui_bot
@@ -3392,7 +3452,7 @@ msg_preview() {
     if [[ -s "$MSG_DIR/draft.txt" ]]; then echo; info "UNSAVED draft:"; msg_draft_preview; fi
     if [[ -s "$MSG_DIR/ssh_default.txt" ]]; then
         echo; info "Exact text sent to the app (HTML tags are rendered by HTTP Custom):"
-        ui_top; sed 's/^/  │ /' "$MSG_DIR/ssh_default.txt"; ui_bot
+        ui_top; while IFS= read -r l || [[ -n "$l" ]]; do ui_rowr "$l"; done < "$MSG_DIR/ssh_default.txt"; ui_bot
     fi
     echo
     if [[ -s "$MSG_DIR/ssh_raw.txt" ]] && confirm "Test now against the local SSH server?"; then msg_test; return; fi
@@ -3426,7 +3486,7 @@ msg_menu() {
         ui_row "${Y}State  ${N}: $([[ -f "$MSG_DIR/global_on" && -s "$MSG_DIR/ssh_raw.txt" ]] && echo "${G}ENABLED${N}" || echo "${Y}disabled${N}")"
         ui_row "${Y}Draft  ${N}: $([[ -s "$MSG_DIR/draft.txt" ]] && echo "${Y}unsaved changes${N}" || echo "none")"
         ui_bot; echo
-        ui_opts "1:CREATE NEW MESSAGE" "2:EDIT MESSAGE" "3:CHANGE COLORS" "4:PREVIEW MESSAGE" "5:SAVE MESSAGE" "6:DELETE MESSAGE" "7:ENABLE / DISABLE" "0:Back"
+        ui_opts "1:CREATE NEW MESSAGE" "2:EDIT MESSAGE" "3:CHANGE COLORS" "4:PREVIEW MESSAGE" "5:SAVE MESSAGE" "6:DELETE MESSAGE" "7:ENABLE / DISABLE"
         ui_select c
         case "$c" in
             1) msg_create_new ;;
@@ -3436,7 +3496,7 @@ msg_menu() {
             5) msg_save; pause ;;
             6) msg_delete ;;
             7) msg_toggle ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3450,7 +3510,7 @@ ssh_menu() {
     local c
     while true; do
         ui_page "SSH"
-        ui_opts "1:Create user" "2:Bulk create" "3:Delete user" "4:Edit user" "5:Renew user" "6:List all" "7:Active" "8:Expired" "9:Online now" "10:Search" "11:Connection info" "12:Account details" "13:UDP / UDPGW" "0:Back"
+        ui_opts "1:Create user" "2:Bulk create" "3:Delete user" "4:Edit user" "5:Renew user" "6:List all" "7:Active" "8:Expired" "9:Online now" "10:Search" "11:Connection info" "12:Account details" "13:UDP / UDPGW"
         ui_select c
         case "$c" in
             1) ssh_create ;;
@@ -3466,7 +3526,7 @@ ssh_menu() {
             11) ui_page "SSH  ›  CONNECTION INFO"; ssh_conn_info; pause ;;
             12) ssh_account_details ;;
             13) udp_menu ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3479,7 +3539,7 @@ xray_menu() {   # proto label
         ui_page "$T MANAGER"
         local -a extra=()
         [[ "$proto" == vless ]] && extra=("12:Reality SNI / keys")
-        ui_opts "1:Create user" "2:Delete user" "3:List users" "4:Active / Expired" "5:Edit (renew / secret)" "6:Suspend / Resume" "7:Show link" "8:Export account" "9:Export all" "10:Connection settings" "11:Traffic usage" "${extra[@]}" "0:Back"
+        ui_opts "1:Create user" "2:Delete user" "3:List users" "4:Active / Expired" "5:Edit (renew / secret)" "6:Suspend / Resume" "7:Show link" "8:Export account" "9:Export all" "10:Connection settings" "11:Traffic usage" "${extra[@]}"
         ui_select c
         case "$c" in
             1) xray_create "$proto" "$label" ;;
@@ -3495,7 +3555,7 @@ xray_menu() {   # proto label
             10) xray_conn_info "$proto" "$label" ;;
             11) xray_traffic "$proto" "$label" ;;
             12) if [[ "$proto" == vless ]]; then reality_menu; else warn "Invalid option"; sleep 1; fi ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3505,13 +3565,13 @@ domain_menu() {
     local c
     while true; do
         ui_page "DOMAIN & SSL"
-        ui_opts "1:Set main domain + SSL" "2:Add extra domain" "3:Remove extra domain" "4:List domains" "5:Check DNS records" "6:Verify domain → server" "7:Install / re-issue SSL" "8:Renew SSL now" "9:Auto-renew" "10:Certificate expiry" "11:Check HTTPS" "0:Back"
+        ui_opts "1:Set main domain + SSL" "2:Add extra domain" "3:Remove extra domain" "4:List domains" "5:Check DNS records" "6:Verify domain → server" "7:Install / re-issue SSL" "8:Renew SSL now" "9:Auto-renew" "10:Certificate expiry" "11:Check HTTPS"
         ui_select c
         case "$c" in
             1) domain_setup ;; 2) dm_add ;; 3) dm_remove ;; 4) dm_list ;;
             5) dm_dns ;; 6) dm_verify ;; 7) dm_install ;; 8) dm_renew ;;
             9) dm_auto ;; 10) dm_expiry ;; 11) dm_https ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3521,12 +3581,12 @@ monitor_menu() {
     local c
     while true; do
         ui_page "SYSTEM MONITOR"
-        ui_opts "1:Overview" "2:Network traffic" "3:Running services" "4:Active connections" "5:Speed test" "6:Live monitor" "0:Back"
+        ui_opts "1:Overview" "2:Network traffic" "3:Running services" "4:Active connections" "5:Speed test" "6:Live monitor"
         ui_select c
         case "$c" in
             1) mon_overview ;; 2) mon_network ;; 3) mon_services ;;
             4) mon_connections ;; 5) mon_speed ;; 6) mon_live ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3535,13 +3595,13 @@ monitor_menu() {
 security_menu() {
     local c
     while true; do
-        ui_page "SECURITY"
-        ui_opts "1:Protection status" "2:Failed login attempts" "3:SSH login history" "4:Suspicious attempts" "5:Fail2Ban" "6:Security updates" "7:Open ports" "8:Users & permissions" "0:Back"
+        ui_page "SECURITY & FAIL2BAN"
+        ui_opts "1:Protection status" "2:Failed login attempts" "3:SSH login history" "4:Suspicious attempts" "5:Fail2Ban" "6:Security updates" "7:Open ports" "8:Users & permissions" "9:Update Ubuntu packages"
         ui_select c
         case "$c" in
             1) sec_status ;; 2) sec_failed ;; 3) sec_history ;; 4) sec_suspicious ;;
-            5) sec_f2b ;; 6) sec_updates ;; 7) sec_ports ;; 8) sec_users ;;
-            0) return ;;
+            5) sec_f2b ;; 6) sec_updates ;; 7) sec_ports ;; 8) sec_users ;; 9) tools_update ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3552,7 +3612,7 @@ sec_f2b() {
     while true; do
         ui_page "SECURITY  ›  FAIL2BAN"
         ui_top; ui_row "${Y}Status${N} : ${W}$(systemctl is-active fail2ban 2>/dev/null || echo 'not installed')${N}"; ui_bot; echo
-        ui_opts "1:Install / enable (SSH jail)" "2:Status + banned IPs" "3:Unban IP" "4:Ban IP" "5:Change maxretry / bantime" "6:Disable" "0:Back"
+        ui_opts "1:Install / enable (SSH jail)" "2:Status + banned IPs" "3:Unban IP" "4:Ban IP" "5:Change maxretry / bantime" "6:Disable"
         ui_select c
         case "$c" in
             1) if f2b_install; then ok "Fail2Ban active (maxretry 5, ban 1h, your IP whitelisted)."; else err "Could not enable Fail2Ban."; fi; pause ;;
@@ -3565,7 +3625,7 @@ sec_f2b() {
                [[ "$bt" =~ ^[0-9]+[smhd]$ ]] || { err "Invalid bantime"; pause; continue; }
                f2b_install "$mr" "$bt" && ok "Updated."; pause ;;
             6) confirm "Stop and disable Fail2Ban?" && { systemctl disable --now fail2ban >/dev/null 2>&1; ok "Disabled."; }; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3575,13 +3635,13 @@ backup_menu() {
     local c
     while true; do
         ui_page "BACKUP & RESTORE"
-        ui_opts "1:Backup everything" "2:Backup database only" "3:Restore" "4:List backups" "5:Download" "6:Schedule / retention" "7:Manage old backups" "0:Back"
+        ui_opts "1:Backup everything" "2:Backup database only" "3:Restore" "4:List backups" "5:Download" "6:Schedule / retention" "7:Manage old backups"
         ui_select c
         case "$c" in
             1) backup_create_ui full ;; 2) backup_create_ui db ;; 3) backup_restore ;;
             4) ui_page "BACKUP & RESTORE  ›  LIST"; backup_list; pause ;;
             5) backup_download ;; 6) backup_schedule ;; 7) backup_manage ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3591,14 +3651,14 @@ firewall_menu() {
     local c
     while true; do
         ui_page "FIREWALL"
-        ui_opts "1:Status" "2:Rules (numbered)" "3:Open port" "4:Close port" "5:Allow IP" "6:Block IP" "7:Delete rule" "8:Enable / Disable" "9:Listening ports" "0:Back"
+        ui_opts "1:Status" "2:Rules (numbered)" "3:Open port" "4:Close port" "5:Allow IP" "6:Block IP" "7:Delete rule" "8:Enable / Disable" "9:Listening ports"
         ui_select c
         case "$c" in
             1) ui_page "FIREWALL  ›  STATUS"; ufw status verbose | sed 's/^/  /'; pause ;;
             2) ui_page "FIREWALL  ›  RULES"; ufw status numbered | sed 's/^/  /'; pause ;;
             3) fw_open ;; 4) fw_close ;; 5) fw_ip allow ;; 6) fw_ip deny ;;
             7) fw_delete ;; 8) fw_toggle ;; 9) sec_ports ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3608,7 +3668,7 @@ logs_menu() {
     local c
     while true; do
         ui_page "LOGS"
-        ui_opts "1:System logs" "2:SSH logs" "3:Authentication logs" "4:Service errors" "5:Search in logs" "6:Recent events" "7:Live logs" "8:Xray logs" "9:Nginx error log" "10:Installer log" "0:Back"
+        ui_opts "1:System logs" "2:SSH logs" "3:Authentication logs" "4:Service errors" "5:Search in logs" "6:Recent events" "7:Live logs" "8:Xray logs" "9:Nginx error log" "10:Installer log"
         ui_select c
         case "$c" in
             1) log_lines && { echo; journalctl --no-pager -n "$LINES_N" -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
@@ -3622,22 +3682,151 @@ logs_menu() {
             8) log_lines && { echo; journalctl -u xray --no-pager -n "$LINES_N" -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
             9) log_lines && { echo; tail -n "$LINES_N" /var/log/nginx/error.log 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
             10) log_lines && { echo; tail -n "$LINES_N" "$LOG_FILE" 2>/dev/null | cut -c1-150 | sed 's/^/  /'; }; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
 }
 
-tools_menu() {
+# ----------------------------- LIVE ONLINE & KICK ---------------------------
+live_ssh_list() {   # lines: pid|user|source
+    local pid user ip
+    ps -eo pid=,args= 2>/dev/null |
+    sed -nE 's/^ *([0-9]+) +sshd(-session)?: ([A-Za-z0-9_-]+)(@[^ ]+)? *$/\1 \3/p' |
+    while read -r pid user; do
+        [[ "$user" == root ]] && continue
+        ip="$(ss -Htnp state established 2>/dev/null | grep -E "pid=${pid}," | head -1 | awk '{print $4}')"
+        ip="${ip%:*}"; ip="${ip#\[}"; ip="${ip%\]}"; ip="${ip#::ffff:}"
+        case "$ip" in
+            "") ip="unknown" ;;
+            127.*|::1) ip="local (WS / SSL tunnel)" ;;
+        esac
+        echo "${pid}|${user}|${ip}"
+    done
+}
+
+live_xray_list() {  # lines: name@proto|ip,ip   (accepted connections of the last 2 minutes)
+    local log=/var/log/xray/access.log cut
+    [[ -r "$log" ]] || return 0
+    cut="$(date -d '-2 min' '+%Y/%m/%d %H:%M:%S')"
+    tail -n 4000 "$log" | awk -v c="$cut" '
+        ($1" "$2)>=c && / accepted .*email: / {
+            u=$NF; ip=""
+            for (i=3; i<NF; i++) if ($i=="from") { ip=$(i+1); break }
+            sub(/^(tcp|udp):/, "", ip); sub(/:[0-9]+$/, "", ip)
+            if (!((u,ip) in seen)) { seen[u,ip]=1; ips[u]=ips[u] (ips[u]=="" ? "" : ",") ip }
+        }
+        END { for (u in ips) print u "|" ips[u] }' | sort
+}
+
+live_kick_xray() {  # live_kick_xray <name@proto>
+    local name="${1%@*}" proto="${1##*@}" c
+    echo
+    ui_opts "1:Disconnect now (restarts Xray, all users reconnect)" "2:Block account (until resumed)"
+    ui_select c
+    case "$c" in
+        1) if xray -test -config "$XRAY_CONF" >>"$LOG_FILE" 2>&1 || /usr/local/bin/xray -test -config "$XRAY_CONF" >>"$LOG_FILE" 2>&1; then
+               if systemctl restart xray; then ok "Xray restarted: $1 disconnected (it can reconnect)."; else err "Restart failed."; fi
+           else err "Xray config test failed - not restarting."; fi ;;
+        2) if eg suspend "$proto" "$name" suspended; then ok "$1 blocked. Resume: ${proto^^} manager → 6."; else err "Failed."; fi ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+live_online_menu() {
+    local v n i pid user ip email
+    local -a ssh_rows=() x_rows=()
+    while true; do
+        mapfile -t ssh_rows < <(live_ssh_list)
+        mapfile -t x_rows < <(live_xray_list)
+        ui_page "SERVER & SECURITY  ›  LIVE ONLINE"
+        n=0
+        ui_title "SSH SESSIONS (${#ssh_rows[@]})"
+        for i in "${!ssh_rows[@]}"; do
+            IFS='|' read -r pid user ip <<< "${ssh_rows[$i]}"
+            n=$(( n + 1 ))
+            ui_row "${C}${n}${N} ${BD}▸${N} ${W}${user}${N}  ${D}pid ${pid} · ${ip}${N}"
+        done
+        (( ${#ssh_rows[@]} )) || ui_row "${D}none${N}"
+        ui_sec "XRAY USERS, last 2 min (${#x_rows[@]})"
+        for i in "${!x_rows[@]}"; do
+            IFS='|' read -r email ip <<< "${x_rows[$i]}"
+            n=$(( n + 1 ))
+            ui_row "${C}${n}${N} ${BD}▸${N} ${W}${email}${N}  ${D}${ip}${N}"
+        done
+        (( ${#x_rows[@]} )) || ui_row "${D}none${N}"
+        ui_bot; echo
+        ui_in "Number to kick (ENTER = refresh)" v
+        [[ "${v,,}" == menu ]] && return
+        [[ -z "$v" ]] && continue
+        [[ "$v" =~ ^[0-9]{1,4}$ ]] && (( 10#$v >= 1 && 10#$v <= n )) || { err "Invalid number."; sleep 1; continue; }
+        v=$(( 10#$v ))
+        if (( v <= ${#ssh_rows[@]} )); then
+            IFS='|' read -r pid user ip <<< "${ssh_rows[$((v-1))]}"
+            confirm "Kick SSH session of $user (pid $pid)?" || continue
+            # the PID must still be that user's sshd (it may have been reused)
+            if ps -o args= -p "$pid" 2>/dev/null | grep -qE "^sshd(-session)?: ${user}(@| |$)"; then
+                if kill -KILL "$pid" 2>/dev/null; then ok "Disconnected $user."; else err "Could not kill pid $pid."; fi
+            else warn "That session already ended."; fi
+        else
+            IFS='|' read -r email ip <<< "${x_rows[$((v - 1 - ${#ssh_rows[@]}))]}"
+            live_kick_xray "$email" || continue
+        fi
+        pause
+    done
+}
+
+server_restart_menu() {
+    local c
+    ui_page "SERVER & SECURITY  ›  RESTART SERVICES"
+    ui_opts "1:Restart panel services" "2:Manage system services"
+    ui_select c
+    case "$c" in 1) tools_restart ;; 2) tools_services ;; esac
+}
+
+server_health_menu() {
     local c
     while true; do
-        ui_page "SERVER TOOLS"
-        ui_opts "1:Restart services" "2:Update Ubuntu packages" "3:Check server health" "4:Check ports" "5:Check DNS" "6:Check SSL" "7:Clean temp files" "8:Manage system services" "9:Generate server report" "10:End-to-end self-test" "11:Auto-open on login" "0:Back"
+        ui_page "SERVER & SECURITY  ›  HEALTH & SELF-TEST"
+        ui_opts "1:Server health" "2:End-to-end self-test" "3:Check ports" "4:Check DNS" "5:Check SSL"
         ui_select c
         case "$c" in
-            1) tools_restart ;; 2) tools_update ;; 3) tools_health ;; 4) tools_ports ;;
-            5) tools_dns ;; 6) tools_ssl ;; 7) tools_clean ;; 8) tools_services ;; 9) tools_report ;; 10) tools_selftest ;; 11) tools_autostart ;;
-            0) return ;;
+            1) tools_health ;; 2) tools_selftest ;; 3) tools_ports ;; 4) tools_dns ;; 5) tools_ssl ;;
+            menu) return ;;
+            *) warn "Invalid option"; sleep 1 ;;
+        esac
+    done
+}
+
+server_report_menu() {
+    local c
+    ui_page "SERVER & SECURITY  ›  REPORT & CLEAN"
+    ui_opts "1:Generate server report" "2:Clean temp files"
+    ui_select c
+    case "$c" in 1) tools_report ;; 2) tools_clean ;; esac
+}
+
+server_menu() {
+    local c
+    while true; do
+        ui_page "SERVER & SECURITY"
+        ui_opts "1:System Monitor" "2:Security & Fail2Ban" "3:Firewall (UFW)" "4:Logs" "5:Server Message" "6:Powered-By Banner" \
+            "7:Live Online & Kick" "8:Restart Services" "9:Health & Self-Test" "10:Server Report & Clean" "11:Auto-Open on Login"
+        ui_select c
+        case "$c" in
+            1) monitor_menu ;;
+            2) security_menu ;;
+            3) firewall_menu ;;
+            4) logs_menu ;;
+            5) msg_menu ;;
+            6) brand_menu ;;
+            7) live_online_menu ;;
+            8) server_restart_menu ;;
+            9) server_health_menu ;;
+            10) server_report_menu ;;
+            11) tools_autostart ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -3645,20 +3834,13 @@ tools_menu() {
 
 brand_menu() {
     local c cur txt
-    ui_page "SETTINGS  ›  POWERED-BY BANNER"
+    ui_page "SERVER & SECURITY  ›  POWERED-BY BANNER"
     cur="$(get_brand)"
     ui_top
     if [[ -n "$cur" ]]; then ui_row "${G}Showing (custom)${N} : ${W}${cur}${N}"
     else ui_row "${G}Showing (default)${N} : ${W}${OWNER_NAME}${N}"; fi
     ui_bot; echo
-    info "Sent as an extra header during the SSH-over-WebSocket handshake - this is what"
-    info "HTTP Injector / HTTP Custom print in their connection log before the SSH banner."
-    info "It is plain local text: nothing is fetched from, or sent to, any outside server/bot."
-    info "There is always a banner: with nothing custom set, it falls back to OWNER_NAME"
-    info "(line 12 of the script). Change OWNER_NAME there for a banner that always shows,"
-    info "even on a copy of this script someone else runs without touching this menu."
-    echo
-    ui_opts "1:Set / change (this server only)" "2:Reset to OWNER_NAME" "0:Back"
+    ui_opts "1:Set / change (this server only)" "2:Reset to OWNER_NAME"
     ui_select c
     case "$c" in
         1) ui_in "Text to show (e.g. POWERED BY CHANNEL : t.me/yourchannel)" txt
@@ -3666,38 +3848,12 @@ brand_menu() {
            mkdir -p "$APP_DIR"; printf '%s' "$txt" > "$BRAND_FILE"
            ok "Saved - applies to new connections right away (no restart needed)." ;;
         2) rm -f "$BRAND_FILE"; ok "Reset - will show OWNER_NAME (${OWNER_NAME})." ;;
-        0) return ;;
+        menu) return ;;
         *) warn "Invalid option" ;;
     esac
     pause
 }
 
-eyad_menu() {
-    local c
-    while true; do
-        ui_page "SETTINGS"
-        ui_opts "1:SSH" "2:VMESS" "3:VLESS" "4:TROJAN" "5:SHADOWSOCKS" "6:DOMAIN & SSL" "7:SYSTEM MONITOR" "8:SECURITY" "9:BACKUP & RESTORE" "10:FIREWALL" "11:LOGS" "12:SERVER TOOLS" "13:SERVER MESSAGE" "14:POWERED-BY BANNER" "0:Back"
-        ui_select c
-        case "$c" in
-            1) ssh_menu ;;
-            2) xray_menu vmess  "VMess" ;;
-            3) xray_menu vless  "VLESS" ;;
-            4) xray_menu trojan "Trojan" ;;
-            5) xray_menu ss     "Shadowsocks" ;;
-            6) domain_menu ;;
-            7) monitor_menu ;;
-            8) security_menu ;;
-            9) backup_menu ;;
-            10) firewall_menu ;;
-            11) logs_menu ;;
-            12) tools_menu ;;
-            13) msg_menu ;;
-            14) brand_menu ;;
-            0) return ;;
-            *) warn "Invalid option"; sleep 1 ;;
-        esac
-    done
-}
 
 
 
@@ -3716,12 +3872,12 @@ PEOF
 }
 
 tools_autostart() {
-    ui_page "SERVER TOOLS  ›  AUTO-OPEN ON LOGIN"
+    ui_page "SERVER & SECURITY  ›  AUTO-OPEN ON LOGIN"
     if [[ -f "$APP_DIR/.no_autostart" ]]; then
         info "Auto-open is OFF (type 'menu' to open the panel)."
         if confirm "Turn it ON?"; then rm -f "$APP_DIR/.no_autostart"; install_autostart; ok "ON - the panel opens after every login."; fi
     else
-        info "Auto-open is ON: the panel opens after every login (0 leaves to the shell)."
+        info "Auto-open is ON: the panel opens after every login (x leaves to the shell)."
         if confirm "Turn it OFF?"; then touch "$APP_DIR/.no_autostart"; ok "OFF - type 'menu' to open the panel."; fi
     fi
     pause
@@ -4116,7 +4272,6 @@ udpc_do_install() {
         [[ "$UDP_SVC" == "udp-custom" ]] || systemctl disable --now "$UDP_SVC" >/dev/null 2>&1
     fi
     udpc_installed && systemctl stop udp-custom >/dev/null 2>&1
-    info "This is only the server's own UDP port. The client chooses the 1-65535 range by itself."
     ui_in "Server UDP port [${UDPC_DEFAULT_PORT}] (press ENTER)" port
     if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
         [[ -n "$port" ]] && warn "\"$port\" is not a single port - using ${UDPC_DEFAULT_PORT}."
@@ -4151,8 +4306,7 @@ udpc_do_exclude() {
     local cur v p bad=0 clean=""
     udpc_installed || { err "UDP Custom is not installed."; pause; return; }
     cur="$(cat "$UDPC_EXCL_FILE" 2>/dev/null)"
-    info "Always excluded: 53, 5300 (SlowDNS) and 1194 (OpenVPN). Add other UDP ports (WireGuard etc.)."
-    info "Current extra ports: ${W}${cur:-none}${N}"
+    info "Always excluded: 53, 5300, 1194. Extra: ${W}${cur:-none}${N}"
     ui_in "Extra ports, comma separated (empty = none)" v
     for p in ${v//,/ }; do
         valid_port "$p" || { bad=1; break; }
@@ -4169,7 +4323,7 @@ udpc_do_url() {
     local u tmp size
     ui_page "UDP CUSTOM  ›  DOWNLOAD URL"
     info "Current: ${W}$(head -1 "$UDPC_URL_FILE" 2>/dev/null || echo 'built-in mirrors')${N}"
-    info "Paste a direct link to a linux-amd64 udp-custom binary (empty = use the built-in mirrors)."
+    info "Direct linux-amd64 binary link (empty = built-in mirrors)."
     ui_in "URL" u
     if [[ -z "$u" ]]; then rm -f "$UDPC_URL_FILE"; ok "Using the built-in mirrors."; pause; return; fi
     [[ "$u" =~ ^https?://[^[:space:]]+$ ]] || { err "Invalid URL."; pause; return; }
@@ -4198,9 +4352,7 @@ udpc_menu() {
             ui_row "${D}○ Not installed${N}"
         fi
         ui_bot; echo
-        info "Users = your SSH accounts (SSH Manager). Port range 1-65535 is chosen by the client."
-        echo
-        ui_opts "1:Install / Reinstall" "2:Restart" "3:Stop" "4:Change port" "5:Excluded ports" "6:Download URL" "7:Logs" "8:Uninstall" "0:Back"
+        ui_opts "1:Install / Reinstall" "2:Restart" "3:Stop" "4:Change port" "5:Excluded ports" "6:Download URL" "7:Logs" "8:Uninstall"
         ui_select c
         case "$c" in
             1) udpc_do_install ;;
@@ -4211,7 +4363,7 @@ udpc_menu() {
             6) udpc_do_url ;;
             7) ui_page "UDP CUSTOM  ›  LOGS"; journalctl -u udp-custom --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
             8) if confirm "Remove UDP Custom completely?"; then udpc_uninstall; ok "Removed."; fi; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -4512,9 +4664,7 @@ sdns_menu() {
             ui_row "${D}○ Not installed${N}"
         fi
         ui_bot; echo
-        info "Engine: dnstt (DNS tunnel). Users = your SSH accounts. Needs UDP 53 free on this server."
-        echo
-        ui_opts "1:Install / Change domain" "2:Show client info" "3:Restart" "4:Stop" "5:Check DNS records" "6:Prebuilt binary URL" "7:Logs" "8:Uninstall" "0:Back"
+        ui_opts "1:Install / Change domain" "2:Show client info" "3:Restart" "4:Stop" "5:Check DNS records" "6:Prebuilt binary URL" "7:Logs" "8:Uninstall"
         ui_select c
         case "$c" in
             1) sdns_do_install ;;
@@ -4523,7 +4673,6 @@ sdns_menu() {
             4) if sdns_installed; then systemctl stop eyad-slowdns && ok "Stopped."; else err "Not installed."; fi; pause ;;
             5) if sdns_installed; then echo; sdns_records_box "$(sdns_ns)" "$(sdns_nshost)"; echo; sdns_dns_check "$(sdns_ns)" "$(sdns_nshost)"; else err "Not installed."; fi; pause ;;
             6) ui_page "SLOWDNS  ›  PREBUILT BINARY"
-               info "Optional: direct link to a linux dnstt-server binary (used instead of building from source)."
                ui_in "URL (empty = build from source)" u
                mkdir -p "$SDNS_DIR"
                if [[ -z "$u" ]]; then rm -f "$SDNS_BINURL_FILE"; ok "Will build from source."
@@ -4532,7 +4681,7 @@ sdns_menu() {
                pause ;;
             7) ui_page "SLOWDNS  ›  LOGS"; journalctl -u eyad-slowdns --no-pager -n 40 -o short 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
             8) if confirm "Remove SlowDNS completely (keys included)?"; then sdns_do_uninstall; ok "Removed."; fi; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -4561,6 +4710,8 @@ OVPN_PATCH_VERS_24="${OVPN_PATCH_VERS_24:-2.4.12 2.4.11 2.4.10 2.4.9 2.4.8 2.4.7
 OVPN_BIN="/usr/local/sbin/openvpn"            # outside apt: upgrades never overwrite it
 OVPN_LIB="/usr/local/lib/eyad-openvpn"        # PAM plugin + build version
 OVPN_MARK="$OVPN_PKI/.enabled"                # travels inside backups
+OVPN_STOCK="$OVPN_LIB/stock"                  # set when Ubuntu's own openvpn is used (no scramble)
+OVPN_PATCH_INDEX="https://api.github.com/repos/Tunnelblick/Tunnelblick/contents/third_party/sources/openvpn"
 OVPN_MODE_FILE="$OVPN_PKI/scramble_mode"
 OVPN_KEY_FILE="$OVPN_PKI/xor.pass"
 # older releases of this panel used a second scramble build (cleaned up on upgrade)
@@ -4590,7 +4741,10 @@ ovpn_save_scramble() {   # ovpn_save_scramble <mode> <key>
     backup_mark_dirty
 }
 
+ovpn_stock() { [[ -f "$OVPN_STOCK" ]]; }
+
 ovpn_scramble_line() {   # identical on server and client; empty when mode is off
+    ovpn_stock && return 0
     case "$(ovpn_mode)" in
         obfuscate) echo "scramble obfuscate $(ovpn_key)" ;;
         xormask)   echo "scramble xormask $(ovpn_key)" ;;
@@ -4618,11 +4772,17 @@ ovpn_series() {     # -> 2.4 | 2.5 | 2.6 : the OpenVPN line this server needs
 
 ovpn_candidates() { # ovpn_candidates <series> -> versions to try, newest first (a pinned OVPN_VER wins)
     [[ -n "$OVPN_VER" ]] && { echo "$OVPN_VER"; return; }
+    local list published
     case "$1" in
-        2.4) echo "$OVPN_PATCH_VERS_24" ;;
-        2.5) echo "$OVPN_PATCH_VERS_25" ;;
-        *)   echo "$OVPN_PATCH_VERS" ;;
+        2.4) list="$OVPN_PATCH_VERS_24" ;;
+        2.5) list="$OVPN_PATCH_VERS_25" ;;
+        *)   list="$OVPN_PATCH_VERS" ;;
     esac
+    # also try whatever Tunnelblick publishes today (best effort: the fixed list still works offline)
+    published="$(curl -fsSL --connect-timeout 10 --max-time 20 "$OVPN_PATCH_INDEX" 2>/dev/null |
+                 grep -oE "\"openvpn-${1//./\\.}\.[0-9]+\"" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+    # shellcheck disable=SC2086
+    printf '%s\n' $list $published | grep . | sort -rVu | tr '\n' ' '
 }
 
 ovpn_binary_ok() {   # the binary must accept every scramble mode (parse test, opens nothing)
@@ -4651,18 +4811,23 @@ ovpn_fetch_source() {   # ovpn_fetch_source <version> <out.tar.gz>
 
 ovpn_patch_source() {   # ovpn_patch_source <series> [installed-version]  (run inside <tmp>) -> OVPN_SEL
     # newest first: a version is chosen only if its tarball AND all 5 patch parts download and apply
-    local v p base cand have="${2:-}"
+    local v p base cand ref got have="${2:-}"
     OVPN_SEL=""
     cand="$(ovpn_candidates "$1")"
     for v in $cand; do
         if [[ "$v" == "$have" ]]; then OVPN_SEL="$v"; return 0; fi   # nothing newer works: keep it
         rm -rf "openvpn-$v" patches src.tar.gz; mkdir patches || return 1
-        base="https://raw.githubusercontent.com/Tunnelblick/Tunnelblick/master/third_party/sources/openvpn/openvpn-$v/patches"
-        for p in 02:a 03:b 04:c 05:d 06:e; do
-            curl -fsSL --connect-timeout 15 --max-time 60 -o "patches/${p%:*}.diff" \
-                "$base/${p%:*}-tunnelblick-openvpn_xorpatch-${p#*:}.diff" \
-                || { echo "OpenVPN $v: XOR patch ${p%:*} not available"; continue 2; }
+        got=0
+        for ref in main master; do      # "main" is current; "master" still holds older releases
+            base="https://raw.githubusercontent.com/Tunnelblick/Tunnelblick/$ref/third_party/sources/openvpn/openvpn-$v/patches"
+            got=1
+            for p in 02:a 03:b 04:c 05:d 06:e; do
+                curl -fsSL --connect-timeout 15 --max-time 60 -o "patches/${p%:*}.diff" \
+                    "$base/${p%:*}-tunnelblick-openvpn_xorpatch-${p#*:}.diff" || { got=0; break; }
+            done
+            (( got )) && break
         done
+        (( got )) || { echo "OpenVPN $v: XOR patch set not available"; continue; }
         ovpn_fetch_source "$v" src.tar.gz || { echo "OpenVPN $v: source not available"; continue; }
         tar -xzf src.tar.gz && [[ -d "openvpn-$v" ]] || { echo "OpenVPN $v: bad source archive"; continue; }
         for p in patches/*.diff; do
@@ -4675,7 +4840,28 @@ ovpn_patch_source() {   # ovpn_patch_source <series> [installed-version]  (run i
     return 1
 }
 
-ovpn_build() {   # nothing on the system changes unless the whole build and its test pass
+ovpn_use_stock() {   # fallback: Ubuntu's own openvpn (UDP + TCP work, scramble is off)
+    local bin=/usr/sbin/openvpn plugin ver
+    if [[ ! -x "$bin" ]] || ! dpkg -s openvpn >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y openvpn \
+            || { apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y openvpn; } || return 1
+    fi
+    plugin="$(dpkg -L openvpn 2>/dev/null | grep -m1 '/openvpn-plugin-auth-pam\.so$')"
+    [[ -x "$bin" && -f "$plugin" ]] || { echo "Stock openvpn or its PAM plugin is missing"; return 1; }
+    ver="$("$bin" --version 2>/dev/null | awk 'NR==1{print $2}')"
+    mkdir -p "$OVPN_LIB" "$(dirname "$OVPN_BIN")" &&
+    ln -sfn "$bin" "$OVPN_BIN" && ln -sfn "$plugin" "$OVPN_LIB/auth-pam.so" &&
+    echo "$ver" > "$OVPN_LIB/version" && touch "$OVPN_STOCK" || return 1
+    echo "Using Ubuntu's OpenVPN $ver WITHOUT scramble (XOR build unavailable)"
+}
+
+ovpn_build() {   # patched build first; a new install that cannot build falls back to stock OpenVPN
+    ovpn_build_xor && return 0
+    [[ -n "$OVPN_VER" ]] && return 1          # a pinned version was asked for: do not substitute
+    ovpn_use_stock
+}
+
+ovpn_build_xor() {   # nothing on the system changes unless the whole build and its test pass
     local tmp ok=1 have first series cand
     series="$(ovpn_series)"; cand="$(ovpn_candidates "$series")"
     echo "Ubuntu $(ovpn_ubuntu) · OpenVPN $series line · Tunnelblick scramble patch"
@@ -4698,10 +4884,12 @@ ovpn_build() {   # nothing on the system changes unless the whole build and its 
         make -j"$(nproc)" || make || exit 1
         ovpn_binary_ok "$PWD/src/openvpn/openvpn" || { echo "Built binary rejects 'scramble'"; exit 1; }
         mkdir -p "$OVPN_LIB" "$(dirname "$OVPN_BIN")" &&
+        rm -f "$OVPN_LIB/auth-pam.so" &&      # may be a link to the stock plugin
         install -m 644 src/plugins/auth-pam/.libs/openvpn-plugin-auth-pam.so "$OVPN_LIB/auth-pam.so" &&
         install -m 755 src/openvpn/openvpn "$OVPN_BIN.new" &&
         mv -f "$OVPN_BIN.new" "$OVPN_BIN" &&
-        echo "$OVPN_SEL" > "$OVPN_LIB/version"
+        echo "$OVPN_SEL" > "$OVPN_LIB/version" &&
+        rm -f "$OVPN_STOCK"
     ) && ok=0
     rm -rf "$tmp"
     return "$ok"
@@ -4721,7 +4909,7 @@ ovpn_make_keys() {   # idempotent: existing keys are kept, so old client files s
         printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyAgreement\nextendedKeyUsage=serverAuth\n' > server.ext &&
         openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 -days 3650 -extfile server.ext -out server.crt &&
         rm -f server.csr server.ext &&
-        "$OVPN_BIN" --genkey secret tc.key
+        { "$OVPN_BIN" --genkey secret tc.key || "$OVPN_BIN" --genkey --secret tc.key; }
     )
 }
 
@@ -4754,6 +4942,7 @@ dh none
 ecdh-curve prime256v1
 tls-version-min 1.2
 cipher AES-256-GCM
+ignore-unknown-option data-ciphers
 data-ciphers AES-256-GCM:AES-128-GCM
 auth SHA256
 plugin $OVPN_LIB/auth-pam.so eyad-openvpn
@@ -4903,7 +5092,7 @@ ovpn_export() {
 }
 
 ovpn_udpc_refresh() {   # rewrite UDP Custom's exclude list, then put our rules back on top
-    if udpc_installed; then udpc_write_unit; udpc_start >/dev/null 2>&1 || warn "UDP Custom did not restart (menu → 7)."; fi
+    if udpc_installed; then udpc_write_unit; udpc_start >/dev/null 2>&1 || warn "UDP Custom did not restart (menu → 6)."; fi
     ovpn_nat_refresh
 }
 
@@ -4957,7 +5146,7 @@ ovpn_auto_xor_setup() {   # called once from full_install: OpenVPN XOR 1194 out-
 
 ovpn_apply() {   # ovpn_apply <mode> <key> : build first, switch over, roll back on failure
     local mode="$1" key="$2" snap oldu oldt
-    run_step "Building patched OpenVPN (auto version)" ovpn_build || return 1
+    run_step "Installing OpenVPN (XOR build, auto version)" ovpn_build || return 1
     run_step "Keys and certificate"               ovpn_make_keys || return 1
     snap="$(mktemp -d)" || return 1
     ovpn_snapshot "$snap"
@@ -4990,6 +5179,7 @@ ovpn_apply() {   # ovpn_apply <mode> <key> : build first, switch over, roll back
     ovpn_cleanup_legacy
     ovpn_udpc_refresh
     ovpn_export || warn "Could not write the client files."
+    ovpn_stock && warn "XOR build unavailable: OpenVPN runs WITHOUT scramble (retry: menu → 8 → 1)."
     return 0
 }
 
@@ -5001,7 +5191,7 @@ ovpn_restore() {   # after a restore: rebuild and start OpenVPN if the backup ha
     info "Restoring OpenVPN (compiling takes several minutes)..."
     STEP_T=0
     if ovpn_apply "$(ovpn_mode)" "$key"; then ok "OpenVPN UDP + TCP $OVPN_PORT restored (same keys and scramble)."
-    else warn "OpenVPN was not restored (menu → 9 → 1)."; return 1; fi
+    else warn "OpenVPN was not restored (menu → 8 → 1)."; return 1; fi
 }
 
 ovpn_remove_services() {
@@ -5021,10 +5211,9 @@ ovpn_remove_services() {
 # ----------------------------------- MENU -----------------------------------
 ovpn_ask_scramble_key() {   # ovpn_ask_scramble_key <default> -> OVPN_NEW_KEY
     local v
-    info "8-64 characters: letters, digits and . _ ~ ! @ % ^ + = : -"
     ui_in "Scramble Key [ENTER = $1]" v
     v="${v:-$1}"
-    ovpn_valid_key "$v" || { err "Invalid key."; return 1; }
+    ovpn_valid_key "$v" || { err "Invalid key (8-64: A-Z a-z 0-9 . _ ~ ! @ % ^ + = : -)."; return 1; }
     OVPN_NEW_KEY="$v"
 }
 
@@ -5040,18 +5229,17 @@ ovpn_do_install() {
             err "Port $OVPN_PORT is already used by another program."; pause; return
         fi
     done
-    warn "With scramble on, clients need the XOR patch (official OpenVPN apps cannot connect)."
-    info "The newest XOR-patchable OpenVPN is picked and compiled (several minutes)."
+    warn "Scramble on: official OpenVPN apps cannot connect."
     key="$(ovpn_key)"; ovpn_valid_key "$key" || key="$(ovpn_rand_key)"
     ovpn_ask_scramble_key "$key" || { pause; return; }
     : >> "$LOG_FILE"; STEP_T=0
     exec 7>"$PRO_LOCK"; flock -w 120 7        # keep the watchdog out while switching
     if ovpn_apply "$(ovpn_mode)" "$OVPN_NEW_KEY"; then
         echo; ok "OpenVPN $(cat "$OVPN_LIB/version" 2>/dev/null) is running  (UDP $OVPN_PORT + TCP $OVPN_PORT)."
+        ovpn_stock && warn "Scramble OFF: the XOR build failed, Ubuntu's OpenVPN is in use. See $LOG_FILE"
         info "Scramble: ${W}$(ovpn_scramble_line | grep . || echo off)${N}"
         info "Client files: ${W}$(ovpn_client_file udp)${N}"
         info "              ${W}$(ovpn_client_file tcp)${N}"
-        info "Login: any SSH account of this panel (username + password)."
     else
         err "Installation failed - previous state restored. See $LOG_FILE"; tail -n 6 "$LOG_FILE" | cut -c1-110
     fi
@@ -5074,8 +5262,9 @@ ovpn_do_scramble() {
     local c mode key
     ui_page "OPENVPN  ›  SCRAMBLE"
     ovpn_modern || { err "Run option 1 first (install / upgrade)."; pause; return; }
+    ovpn_stock && { err "Stock OpenVPN has no scramble. Run option 1 to retry the XOR build."; pause; return; }
     info "Current: ${W}$(ovpn_scramble_line | grep . || echo off)${N}"
-    ui_opts "1:obfuscate" "2:xormask" "3:xorptrpos" "4:reverse" "5:off" "0:Back"
+    ui_opts "1:obfuscate" "2:xormask" "3:xorptrpos" "4:reverse" "5:off"
     ui_select c
     case "$c" in 1) mode=obfuscate ;; 2) mode=xormask ;; 3) mode=xorptrpos ;; 4) mode=reverse ;; 5) mode=off ;; *) return ;; esac
     key="$(ovpn_key)"; ovpn_valid_key "$key" || key="$(ovpn_rand_key)"
@@ -5098,7 +5287,7 @@ ovpn_do_download() {
     local c f port tok
     ui_page "OPENVPN  ›  CLIENT FILE"
     ovpn_installed || { err "OpenVPN is not installed."; pause; return; }
-    ui_opts "1:UDP file" "2:TCP file" "0:Back"
+    ui_opts "1:UDP file" "2:TCP file"
     ui_select c
     case "$c" in 1) c=udp ;; 2) c=tcp ;; *) return ;; esac
     if ovpn_modern; then
@@ -5130,15 +5319,14 @@ ovpn_menu() {
                 if ovpn_running "$p"; then ui_row "${G}● RUNNING${N}   ${W}$(ovpn_port "$p")/$p${N}"
                 else ui_row "${R}● STOPPED${N}   $(ovpn_port "$p")/$p"; fi
             done
-            if ovpn_modern; then ui_row "${D}Scramble${N}  ${W}$(ovpn_mode)${N}"
+            if ovpn_stock; then ui_row "${D}Scramble${N}  ${Y}off (stock build, run 1 to retry XOR)${N}"
+            elif ovpn_modern; then ui_row "${D}Scramble${N}  ${W}$(ovpn_mode)${N}"
             else ui_row "${Y}Old setup: run 1 to upgrade${N}"; fi
         else
             ui_row "${D}○ Not installed${N}"
         fi
         ui_bot; echo
-        info "Users = your SSH accounts. One OpenVPN session per account."
-        echo
-        ui_opts "1:Install / Reinstall" "2:Client file" "3:Restart" "4:Stop" "5:Logs" "6:Uninstall" "7:Scramble mode/key" "0:Back"
+        ui_opts "1:Install / Reinstall" "2:Client file" "3:Restart" "4:Stop" "5:Logs" "6:Uninstall" "7:Scramble mode/key"
         ui_select c
         case "$c" in
             1) ovpn_do_install ;;
@@ -5153,7 +5341,7 @@ ovpn_menu() {
                    ok "Removed."
                fi; pause ;;
             7) ovpn_do_scramble ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -5230,8 +5418,6 @@ pro_telegram_setup() {
     local v p1 p2
     ui_page "PRO TOOLS  ›  TELEGRAM & ENCRYPTION"
     pro_load_env
-    info "Get the token from @BotFather, then send your bot one message before testing."
-    info "Press ENTER to keep a value that is already saved."
     echo
     read -rsp "  Bot token   ${BOT_TOKEN:+[saved] }: " v; echo; v="${v:-$BOT_TOKEN}"
     [[ "$v" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { err "That does not look like a bot token."; pause; return; }
@@ -5251,7 +5437,6 @@ pro_telegram_setup() {
     v="${v:-$CHANNEL_ID}"; [[ "$v" == "-" ]] && v=""
     [[ -z "$v" || "$v" =~ ^(-?[0-9]+|@[A-Za-z0-9_]{4,})$ ]] || { err "Invalid channel."; pause; return; }
     CHANNEL_ID="$v"
-    info "Seconds an account may stay over its limit before suspension (0 = instant)."
     ask_num "Limit grace seconds" "${LIMIT_GRACE:-120}" 0 3600 || { pause; return; }
     LIMIT_GRACE="$NUM"
     pro_save_env
@@ -5364,7 +5549,7 @@ pro_backup_menu() {
         ui_page "PRO TOOLS  ›  ENCRYPTED BACKUP"
         h="$(cat "$APP_DIR/auto_backup_hours" 2>/dev/null)"
         ui_top; ui_row "Auto-backup : ${W}$([[ -f "$AB_CRON" ]] && echo "every ${h}h" || echo off)${N}"; ui_bot; echo
-        ui_opts "1:Backup + send now" "2:Every 6 hours" "3:Every 12 hours" "4:Every 24 hours" "5:Turn schedule off" "0:Back"
+        ui_opts "1:Backup + send now" "2:Every 6 hours" "3:Every 12 hours" "4:Every 24 hours" "5:Turn schedule off"
         ui_select c
         case "$c" in
             1) if pro_send_backup; then ok "Sent to Telegram: $PRO_LAST"; [[ -n "$PRO_TOKEN" ]] && { info "Migration token (keep it private):"; echo "  $PRO_TOKEN"; }; else err "$PRO_TG_ERR"; fi; pause ;;
@@ -5374,7 +5559,7 @@ pro_backup_menu() {
                        if pro_schedule_write "$h"; then ok "Auto-backup every ${h}h."; else err "Could not set the schedule."; fi
                    fi; pause ;;
             5) rm -f "$AB_CRON" "$APP_DIR/auto_backup_hours"; ok "Auto-backup off."; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -5463,14 +5648,14 @@ pro_restore_services() {
 
     if [[ -x "$UDPC_BIN" && -f "$UDPC_CONF" ]]; then
         if [[ "$(uname -m)" =~ ^(x86_64|amd64)$ ]] && udpc_write_unit && udpc_firewall open && udpc_start; then ok "UDP Custom restored."
-        else warn "UDP Custom did not start (menu -> 7)."; fi
+        else warn "UDP Custom did not start (menu → 6)."; fi
     fi
     ns="$(sdns_ns)"
     if [[ -n "$ns" && -s "$SDNS_KEY" ]]; then
         sdns_bin_works "$SDNS_BIN" || run_step "Building dnstt-server" sdns_get_binary
         chown nobody:nogroup "$SDNS_KEY" "$SDNS_PUB"
         if sdns_bin_works "$SDNS_BIN" && sdns_write_units "$ns" && sdns_firewall open && sdns_start; then ok "SlowDNS restored (same public key)."
-        else warn "SlowDNS did not start (menu -> 8)."; fi
+        else warn "SlowDNS did not start (menu → 7)."; fi
     fi
     if compgen -G "/etc/stunnel/*.conf" >/dev/null; then
         ensure_pkg stunnel4 stunnel4 && { systemctl enable stunnel4 >/dev/null 2>&1; [[ -f /etc/default/stunnel4 ]] && sed -i 's/^ENABLED=0/ENABLED=1/' /etc/default/stunnel4; }
@@ -5479,7 +5664,7 @@ pro_restore_services() {
     touch "$FLAG_FILE"; echo "$SCRIPT_BUILD" > "$APP_DIR/.version"
     ovpn_restore
     udpgw_setup >>"$LOG_FILE" 2>&1 || true
-    hy_auto >>"$LOG_FILE" 2>&1 || warn "Hysteria did not start (menu -> 12)."
+    hy_auto >>"$LOG_FILE" 2>&1 || warn "Hysteria did not start (menu → 9)."
     for s in $(pro_services); do
         if systemctl restart "$s" 2>>"$LOG_FILE"; then ok "$s restarted"; else err "$s failed to restart"; fi
     done
@@ -5561,7 +5746,7 @@ pro_dns_reminder() {
     [[ -n "$(sdns_nshost)" ]] && ui_row "Also point ${W}$(sdns_nshost)${N} to the new IP."
     ui_row "${D}Keep the old VPS running until clients reach the new one.${N}"
     ui_row "Old VPS: ${W}systemctl disable --now eyadtech-tgbot${N} (one bot, one server)"
-    [[ -d "$APP_DIR/openvpn" ]] && ! ovpn_modern && ui_row "${D}OpenVPN: menu → 9 → 1 to reinstall the service.${N}"
+    [[ -d "$APP_DIR/openvpn" ]] && ! ovpn_modern && ui_row "${D}OpenVPN: menu → 8 → 1 to reinstall the service.${N}"
     ui_bot
 }
 
@@ -5623,16 +5808,16 @@ pro_ssl_menu() {
         ui_row "Stunnel certificate      : ${W}$([[ -f "$STUNNEL_PEM" ]] && openssl x509 -enddate -noout -in "$STUNNEL_PEM" 2>/dev/null | cut -d= -f2 || echo none)${N}"
         origin_active && ui_row "${D}Origin certificate mode: Certbot renewal is skipped.${N}"
         ui_bot; echo
-        ui_opts "1:Enable daily auto-renew" "2:Test renewal (dry run)" "3:10-year self-signed cert" "0:Back"
+        ui_opts "1:Enable daily auto-renew" "2:Test renewal (dry run)" "3:10-year self-signed cert"
         ui_select c
         case "$c" in
             1) if pro_install_ssl_cron; then ok "Daily renewal at 03:00 with reload hooks."; else err "Could not install."; fi
-               has_tls || warn "No Let's Encrypt certificate yet: menu -> 6 -> 6 -> 1."; pause ;;
+               has_tls || warn "No Let's Encrypt certificate yet: menu → 10 → 1."; pause ;;
             2) certbot renew --dry-run 2>&1 | tail -10 | sed 's/^/  /'; pause ;;
             3) if [[ -f "$STUNNEL_PEM" ]] && ! confirm "Replace the current stunnel.pem?"; then continue; fi
                if pro_selfsigned; then ok "Created $STUNNEL_PEM (3650 days)."; info "Self-signed: TLS clients that verify certificates will reject it."
                else err "Failed."; fi; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -5795,7 +5980,7 @@ pro_watchdog_menu() {
             if pro_healthy "$s"; then ui_row "${C}●${N} $s"; else ui_row "${R}●${N} $s  ${D}$WD_WHY${N}"; fi
         done
         ui_bot; echo
-        ui_opts "1:Install / update" "2:Run check now" "3:Pause / Resume" "4:Show log" "5:Remove" "0:Back"
+        ui_opts "1:Install / update" "2:Run check now" "3:Pause / Resume" "4:Show log" "5:Remove"
         ui_select c
         case "$c" in
             1) if pro_watchdog_install; then ok "Watchdog + auto-heal installed."; pro_tg_ready || warn "No Telegram configured: events are only logged."
@@ -5804,7 +5989,7 @@ pro_watchdog_menu() {
             3) if [[ -f "$WD_PAUSE" ]]; then rm -f "$WD_PAUSE"; ok "Resumed."; else touch "$WD_PAUSE"; ok "Paused (use this before stopping a service by hand)."; fi; pause ;;
             4) tail -n 25 "$WD_LOG" 2>/dev/null | cut -c1-150 | sed 's/^/  /'; pause ;;
             5) confirm "Remove watchdog and auto-heal?" && { pro_watchdog_remove; ok "Removed."; }; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -6004,7 +6189,7 @@ vps_menu() {            # PRO TOOLS -> 8
         [[ "$V_SET" == 1 ]] || ui_row "${Y}Default date: set the real one (option 3)${N}"
         ui_bot; echo
         pro_tg_ready || warn "Reminders need Telegram (PRO TOOLS -> 1)."
-        ui_opts "1:Hosting provider" "2:Renewal price" "3:Days left / expiry date" "0:Back"
+        ui_opts "1:Hosting provider" "2:Renewal price" "3:Days left / expiry date"
         ui_select c
         case "$c" in
             1) ui_in "Provider (Contabo, Hetzner, OVH...)" v; v="$(vps_clean "$v")"; [[ -n "$v" ]] || continue
@@ -6024,7 +6209,7 @@ vps_menu() {            # PRO TOOLS -> 8
                fi
                [[ -n "$d" ]] || { err "Invalid value."; pause; continue; }
                V_EXPIRY="$d"; V_SET=1; V_HOST="$(vps_host_id)"; rm -f "$VPS_SENT" ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1; continue ;;
         esac
         if vps_write; then ok "Saved."; backup_mark_dirty; else err "Could not save."; fi
@@ -6297,7 +6482,7 @@ tg_migrate_menu() {
     local c
     ui_page "MIGRATE DIRECTLY FROM TELEGRAM"
     tg_deps || { err "Could not install the required tools. See $LOG_FILE"; pause; return 1; }
-    ui_opts "1:Paste migration code" "2:Forward .enc to the bot" "0:Back"
+    ui_opts "1:Paste migration code" "2:Forward .enc to the bot"
     ui_select c
     case "$c" in
         1) tg_restore_code ;;
@@ -6310,7 +6495,7 @@ tg_migrate_menu() {
 pro_migrate_menu() {
     local c
     ui_page "PRO TOOLS  ›  BACKUP & RESTORE"
-    ui_opts "1:Local .enc file" "2:Migrate directly from Telegram" "3:Restore via eyad-migrate:// token" "0:Back"
+    ui_opts "1:Local .enc file" "2:Migrate directly from Telegram" "3:Restore via eyad-migrate:// token"
     ui_select c
     case "$c" in
         1) pro_restore "" ;;
@@ -6325,7 +6510,7 @@ pro_menu() {
     local c
     while true; do
         ui_page "PRO TOOLS"
-        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Backup & Restore (.enc / token)" "5:Long-term SSL" "6:24/7 Port Watchdog" "7:Device limits" "8:VPS Info & Expiry Countdown" "0:Back"
+        ui_opts "1:Telegram Bot & Encryption" "2:Send test message" "3:Encrypted backup / schedule" "4:Backup & Restore (.enc / token)" "5:Long-term SSL" "6:24/7 Port Watchdog" "7:Device limits" "8:VPS Info & Expiry Countdown" "9:Local Backup & Restore"
         ui_select c
         case "$c" in
             1) pro_telegram_setup ;;
@@ -6336,7 +6521,8 @@ pro_menu() {
             6) pro_watchdog_menu ;;
             7) pro_limits_menu ;;
             8) vps_menu ;;
-            0) return ;;
+            9) backup_menu ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
@@ -6369,7 +6555,7 @@ make_eyad_uri() {   # make_eyad_uri <proto> <user> <secret>  -> eyad://<base64 J
         E_UDPC="$(udpc_port)" E_HY="$(hy_port)" E_OVPN="$OVPN_PORT" \
         E_LISTEN="$(ss -Htuln 2>/dev/null | awk '{print $1":"$5}' | sed -E 's/^([a-z]+):.*:([0-9]+)$/\1:\2/' | tr '\n' ' ')" \
         E_PBK="$(reality_get REALITY_PUBLIC_KEY)" E_SNI="$(reality_get REALITY_SNI)" E_SID="$(reality_get REALITY_SHORT_ID)" \
-        E_OBFS="$(hy_obfs)" E_SMODE="$(ovpn_mode)" E_SKEY="$(ovpn_key)" E_SSM="$SS_METHOD" \
+        E_OBFS="$(hy_obfs)" E_SMODE="$(ovpn_stock && echo off || ovpn_mode)" E_SKEY="$(ovpn_stock || ovpn_key)" E_SSM="$SS_METHOD" \
         python3 -c 'import json, os
 e = os.environ.get
 listen = set(e("E_LISTEN", "").split())
@@ -6397,20 +6583,46 @@ print_eyad_uri() {   # <proto> <user> <secret>
     make_eyad_uri "$1" "$2" "$3"
 }
 
+hy_uri() {   # server-wide Hysteria v1 URI (empty when Hysteria is not installed)
+    local sni insecure=0
+    hy_installed || return 0
+    if [[ "$(jq -r .cert "$HY_CONF" 2>/dev/null)" == "$HY_DIR/self.crt" ]]; then sni="www.bing.com"; insecure=1; else sni="$(get_domain)"; fi
+    echo "hysteria://$(get_ip):$(hy_port)?protocol=udp&peer=${sni}&insecure=${insecure}&upmbps=20&downmbps=50&obfs=xplus&obfsParam=$(hy_obfs)#EYAD-Hysteria1"
+}
+
+client_card() {   # client_card <user> <password>   one plain-text card with every way in
+    local u="$1" p="$2" h; h="$(get_host)"
+    echo "EYAD TECH - ACCOUNT"
+    echo "Host     : $h"
+    echo "Username : $u"
+    echo "Password : $p"
+    id "$u" &>/dev/null && echo "Expires  : $(ssh_exp_text "$u")"
+    echo; echo "SSH WS (80)"
+    echo "${h}:80@${u}:${p}"
+    echo; echo "SSH SSL (443)"
+    echo "${h}:443@${u}:${p}"
+    if udp_available; then echo; echo "UDP CUSTOM (1-65535)"; echo "${h}:1-65535@${u}:${p}"; fi
+    if sdns_available; then echo; echo "SLOWDNS"; echo "NS : $(sdns_ns)"; echo "KEY: $(sdns_pub)"; fi
+    if hy_installed; then echo; echo "HYSTERIA v1 (shared by all users)"; hy_uri; fi
+    if ovpn_installed; then
+        echo; echo "OPENVPN (user + password above)"
+        echo "Ports    : $(ovpn_port udp)/udp · $(ovpn_port tcp)/tcp"
+        echo "Scramble : $(ovpn_scramble_line | sed 's/^scramble //' | grep . || echo off)"
+    fi
+    pem_cert_active && { echo; echo "Note: the 443 certificate is not publicly trusted (allow insecure may be needed)."; }
+    echo; echo "APP IMPORT"
+    make_eyad_uri ssh "$u" "$p"
+}
+
 account_card() {   # CLI: menu --account-card <ssh|vless> <user> <secret>   (plain text)
-    local proto="$1" u="$2" s="$3" h; h="$(get_host)"
+    local proto="$1" u="$2" s="$3"
     if [[ "$proto" == ssh || "$proto" == openvpn ]]; then
-        echo "EYAD TECH - ${proto^^} account"
-        echo "Username : $u"; echo "Password : $s"; echo "Host     : $h"
-        echo "SSH WS   : ${h}:80@${u}:${s}"
-        echo "SSL      : ${h}:443@${u}:${s}"
-        udp_available && echo "UDP      : ${h}:1-65535@${u}:${s}"
-        sdns_available && { echo "SlowDNS NS : $(sdns_ns)"; echo "SlowDNS KEY: $(sdns_pub)"; }
+        client_card "$u" "$s"
     else
         xray_account_text "$proto" "$s" "$u"
+        pem_cert_active && echo "Note: the 443 certificate is not publicly trusted (allow insecure may be needed)."
+        echo; make_eyad_uri "$proto" "$u" "$s"
     fi
-    pem_cert_active && echo "Note: the 443 certificate is not publicly trusted (allow insecure may be needed)."
-    echo; make_eyad_uri "$proto" "$u" "$s"
 }
 
 eg_write_core() {
@@ -7379,7 +7591,7 @@ def make_and_send(kind, plan):
     if kind == "ovpn":
         r = run(MENU, "--ovpn-export")
         if r.returncode != 0:
-            raise Fail("OpenVPN is not installed (menu -> 9)")
+            raise Fail("OpenVPN is not installed (menu -> 8)")
         files = r.stdout.split()
     proto, name, secret = create_account(kind, plan)
     card = run(MENU, "--account-card", "openvpn" if kind == "ovpn" else proto, name, secret).stdout.strip()
@@ -7914,9 +8126,8 @@ reality_menu() {
     cur="$(reality_get REALITY_SNI)"
     ui_top; ui_kv "SNI" "$cur"; ui_kv "Public" "$(reality_get REALITY_PUBLIC_KEY)"; ui_kv "ShortId" "$(reality_get REALITY_SHORT_ID)"; ui_bot
     warn "Changing SNI or keys breaks existing Reality links."
-    ui_note "Type 'menu' to go back"
     ui_in "New SNI [$REALITY_DEFAULT_SNI]" sni
-    [[ "$sni" == 0 || "${sni,,}" == menu ]] && return
+    [[ "${sni,,}" == menu ]] && return
     sni="$(clean_domain "${sni:-$REALITY_DEFAULT_SNI}")"
     valid_domain "$sni" || { err "Invalid domain."; pause; return; }
     for d in $(domains_all); do
@@ -8026,7 +8237,6 @@ hy_show() {
     echo; ui_head "CLIENT JSON"
     jq -n --arg s "$ip:$p" --arg o "$o" --arg n "$sni" --argjson i "$insecure" \
         '{server:$s, protocol:"udp", obfs:$o, server_name:$n, insecure:($i==1), up_mbps:20, down_mbps:50, socks5:{listen:"127.0.0.1:1080"}}'
-    info "Set up/down (Mbps) to the phone's real speed."
 }
 
 hy_menu() {
@@ -8038,7 +8248,7 @@ hy_menu() {
         elif hy_installed; then ui_row "${R}●${N} installed, not running"
         else ui_row "${Y}○${N} not installed"; fi
         ui_bot
-        ui_opts "1:Install / repair" "2:Status / log" "3:Restart" "4:Show URI / JSON" "5:Change obfs" "6:Change port" "7:Uninstall" "0:Back"
+        ui_opts "1:Install / repair" "2:Status / log" "3:Restart" "4:Show URI / JSON" "5:Change obfs" "6:Change port" "7:Uninstall"
         ui_select c
         case "$c" in
             1) if hy_setup >>"$LOG_FILE" 2>&1; then ok "Hysteria is running."; else err "Failed (see $LOG_FILE)."; fi; pause ;;
@@ -8054,7 +8264,7 @@ hy_menu() {
                hy_port_ok "$p" || { err "Port is reserved or busy."; pause; continue; }
                if hy_apply "$p" "$(hy_obfs)"; then save_on_change_backup; ok "Now on UDP $p."; else err "Failed."; fi; pause ;;
             7) confirm "Uninstall Hysteria?" && { systemctl disable --now eyad-hysteria >/dev/null 2>&1; rm -f "$HY_UNIT"; rm -rf "$HY_DIR"; touch "$APP_DIR/.no_hysteria"; systemctl daemon-reload; ok "Removed."; }; pause ;;
-            0) return ;;
+            menu) return ;;
             *) warn "Invalid option"; sleep 1 ;;
         esac
     done
